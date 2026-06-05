@@ -2612,23 +2612,6 @@ class KTEPWrapperMethod(FusedMoEMethodBase):
                 torch.cuda.synchronize(x.device)
             _kt_t_after_submit = time.perf_counter()
 
-        # Step 2: Prepare GPU computation by masking and remapping expert IDs
-        # CPU expert IDs are set to -1; GPU expert IDs are remapped to GPU weight indices
-        topk_ids = topk_output.topk_ids
-        masked_topk_ids = mask_and_remap_expert_ids(
-            topk_ids, self.gpu_experts_mask_cuda, self.logical_to_gpu_index_cuda
-        )
-
-        # Create modified dispatch output for GPU computation
-        masked_topk_output = topk_output._replace(topk_ids=masked_topk_ids)
-        masked_dispatch_output = dispatch_output._replace(
-            topk_output=masked_topk_output
-        )
-        if _kt_timing:
-            if os.environ.get("SGLANG_KT_HYBRID_TIMING_DEEP") == "1":
-                torch.cuda.synchronize(x.device)
-            _kt_t_after_mask = time.perf_counter()
-
         # Step 3: Execute GPU expert computation on main stream
         # No wait needed - staging buffer decouples CPU and GPU data access
         # When num_gpu_experts == 0 the gpu_method's weights have shapes that
@@ -2660,7 +2643,35 @@ class KTEPWrapperMethod(FusedMoEMethodBase):
         # Flash + --kt-num-gpu-experts=0), which defeats the
         # num_gpu_experts==0 short-circuit. The env var lets the operator
         # force the bypass without untangling the mask generator.
-        if self.num_gpu_experts == 0 or os.environ.get("SGLANG_KT_BYPASS_GPU_MOE") == "1":
+        bypass_gpu_moe = (
+            self.num_gpu_experts == 0
+            or os.environ.get("SGLANG_KT_BYPASS_GPU_MOE") == "1"
+        )
+        full_gpu_identity = self.num_gpu_experts == self.global_num_experts
+
+        # Step 2: Prepare GPU computation by masking/remapping expert IDs only
+        # when a layer genuinely mixes CPU and GPU experts. Pure-CPU layers
+        # will bypass GPU execution entirely; pure-GPU layers already have an
+        # identity logical_to_gpu_index map, so remapping is redundant.
+        if bypass_gpu_moe:
+            masked_dispatch_output = None
+        elif full_gpu_identity:
+            masked_dispatch_output = dispatch_output
+        else:
+            topk_ids = topk_output.topk_ids
+            masked_topk_ids = mask_and_remap_expert_ids(
+                topk_ids, self.gpu_experts_mask_cuda, self.logical_to_gpu_index_cuda
+            )
+            masked_topk_output = topk_output._replace(topk_ids=masked_topk_ids)
+            masked_dispatch_output = dispatch_output._replace(
+                topk_output=masked_topk_output
+            )
+        if _kt_timing:
+            if os.environ.get("SGLANG_KT_HYBRID_TIMING_DEEP") == "1":
+                torch.cuda.synchronize(x.device)
+            _kt_t_after_mask = time.perf_counter()
+
+        if bypass_gpu_moe:
             gpu_combine_input = None
             output = torch.zeros_like(x)
             # 2604B sub-mode adds a runtime path-checker assertion in the
