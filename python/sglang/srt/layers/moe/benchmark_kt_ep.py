@@ -62,7 +62,7 @@ def parse_args():
     parser.add_argument("--kt-threadpool-count", type=int, default=2,
                         help="Number of thread pools for CPU computation")
     parser.add_argument("--kt-method", type=str, default="AMXINT4",
-                        choices=["AMXINT4", "AMXINT8", "RAWINT4", "FP8", "BF16", "FP8_PERCHANNEL", "LLAMAFILE", "MOE_INT4", "MOE_INT8"],
+                        choices=["AMXINT4", "AMXINT8", "RAWINT4", "FP8", "BF16", "FP8_PERCHANNEL", "GPTQ_INT4", "LLAMAFILE", "MOE_INT4", "MOE_INT8"],
                         help="CPU computation method (must match kt-weight-path quantization)")
     parser.add_argument("--kt-num-gpu-experts", type=int, required=True,
                         help="Number of experts on GPU")
@@ -166,41 +166,52 @@ def detect_first_moe_layer(model_path: str, max_layers_to_check: int = 10) -> in
 def load_model_config(model_path: str) -> MoEModelConfig:
     """Load MoE configuration from model."""
     config = AutoConfig.from_pretrained(model_path, trust_remote_code=True)
+    text_config = getattr(config, "text_config", None)
+
+    def _cfg_get(name: str, default=None):
+        value = getattr(config, name, None)
+        if value is not None:
+            return value
+        if text_config is not None:
+            value = getattr(text_config, name, None)
+            if value is not None:
+                return value
+        return default
 
     # Extract hidden_size
-    hidden_size = getattr(config, "hidden_size", None)
+    hidden_size = _cfg_get("hidden_size")
     if hidden_size is None:
         raise ValueError("Model config missing 'hidden_size'")
 
     # Extract intermediate_size for MoE experts
     # For MoE models, moe_intermediate_size is the per-expert FFN size
     # intermediate_size is typically for shared experts or non-MoE FFN
-    moe_intermediate_size = getattr(config, "moe_intermediate_size", None)
+    moe_intermediate_size = _cfg_get("moe_intermediate_size")
     if moe_intermediate_size is not None:
         intermediate_size = moe_intermediate_size
     else:
-        intermediate_size = getattr(config, "intermediate_size", None)
+        intermediate_size = _cfg_get("intermediate_size")
     if intermediate_size is None:
         raise ValueError("Model config missing 'intermediate_size' or 'moe_intermediate_size'")
 
     # Extract num_experts (try multiple attribute names)
-    num_experts = getattr(config, "num_local_experts", None)
+    num_experts = _cfg_get("num_local_experts")
     if num_experts is None:
-        num_experts = getattr(config, "num_experts", None)
+        num_experts = _cfg_get("num_experts")
     if num_experts is None:
-        num_experts = getattr(config, "n_routed_experts", None)
+        num_experts = _cfg_get("n_routed_experts")
     if num_experts is None:
         raise ValueError("Model config missing num_experts")
 
     # Extract top_k
-    top_k = getattr(config, "num_experts_per_tok", None)
+    top_k = _cfg_get("num_experts_per_tok")
     if top_k is None:
-        top_k = getattr(config, "top_k", None)
+        top_k = _cfg_get("top_k")
     if top_k is None:
         top_k = 2  # Default to 2
 
     # Extract num_layers
-    num_layers = getattr(config, "num_hidden_layers", None)
+    num_layers = _cfg_get("num_hidden_layers")
     if num_layers is None:
         raise ValueError("Model config missing 'num_hidden_layers'")
 
