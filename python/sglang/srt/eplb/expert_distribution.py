@@ -961,9 +961,15 @@ class _StatAccumulator(_UtilizationRateAccumulatorMixin):
             self._first_dump = False
             torch.get_device_module().empty_cache()
 
-        torch.distributed.all_reduce(
-            logical_count_of_buffered_step, op=torch.distributed.ReduceOp.SUM
-        )
+        if torch.distributed.is_initialized():
+            try:
+                world_size = torch.distributed.get_world_size()
+            except RuntimeError:
+                world_size = 1
+            if world_size > 1:
+                torch.distributed.all_reduce(
+                    logical_count_of_buffered_step, op=torch.distributed.ReduceOp.SUM
+                )
 
         output = dict(
             rank=self._rank,
