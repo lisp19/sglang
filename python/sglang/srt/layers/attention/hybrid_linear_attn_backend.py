@@ -186,6 +186,19 @@ class MambaAttnBackendBase(AttentionBackend):
                     # retrieve_next_token is None during dummy run so skip tensor creation
                     if retrieve_next_token is not None:
                         retrieve_parent_token = torch.empty_like(retrieve_next_token)
+            elif forward_batch.forward_mode.is_draft_extend_v2():
+                # Draft-extend-v2 is a synthetic, fixed-shape KV materialization
+                # pass for speculated tokens. It does not need the request-level
+                # Mamba tracking path used by normal extend batches, and keeping
+                # this metadata simple avoids crashes on the KT MTP draft path.
+                draft_extend_len = int(forward_batch.extend_seq_lens[0].item())
+                query_start_loc = torch.arange(
+                    0,
+                    forward_batch.input_ids.shape[0] + 1,
+                    step=draft_extend_len,
+                    dtype=torch.int32,
+                    device=forward_batch.input_ids.device,
+                )
             else:
                 query_start_loc = torch.empty(
                     (bs + 1,), dtype=torch.int32, device=self.device
