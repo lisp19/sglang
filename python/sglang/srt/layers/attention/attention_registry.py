@@ -196,6 +196,13 @@ def attn_backend_wrapper(runner: "ModelRunner", full_attn_backend: "AttentionBac
     ), "hybrid_gdn can only be used with non-MLA models."
 
     if cfg := runner.mambaish_config:
+        linear_layer_ids = getattr(cfg, "linear_layer_ids", None)
+        if linear_layer_ids is not None and len(linear_layer_ids) == 0:
+            logger.info(
+                "Skipping HybridLinearAttnBackend because the model config has no linear-attention layers."
+            )
+            return full_attn_backend
+
         from sglang.srt.layers.attention.fla.utils import check_environments
         from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
             HybridLinearAttnBackend,
