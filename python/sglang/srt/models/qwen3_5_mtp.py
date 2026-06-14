@@ -106,8 +106,8 @@ class Qwen3_5ForCausalLMMTP(nn.Module):
         input_embeds: Optional[torch.Tensor] = None,
         **kwargs,
     ):
-        assert input_embeds is None
-        input_embeds = forward_batch.mm_input_embeds
+        if input_embeds is None:
+            input_embeds = forward_batch.mm_input_embeds
         if (
             forward_batch.forward_mode.is_extend()
             and forward_batch.contains_mm_inputs()
