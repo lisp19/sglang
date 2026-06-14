@@ -341,6 +341,20 @@ def speculative_kt_ep_disabled_context():
         DISABLE_KT_EP_WRAPPER = original_value
 
 
+@contextmanager
+def speculative_kt_ep_context(server_args: "ServerArgs"):
+    """Conditionally disable KT for speculative draft workers.
+
+    Historical behavior keeps draft models on pure GPU MoE. The MTP development
+    path can opt back into KT explicitly via --kt-mtp-enable.
+    """
+    if getattr(server_args, "kt_mtp_enable", False):
+        yield
+    else:
+        with speculative_kt_ep_disabled_context():
+            yield
+
+
 # The type of method in top-K routing, for use in torch custom op
 # Please keep this in sync with the counterpart defined in https://github.com/flashinfer-ai/flashinfer/blob/main/include/flashinfer/trtllm/fused_moe/runner.h
 class RoutingMethodType(IntEnum):

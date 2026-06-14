@@ -564,6 +564,15 @@ class ServerArgs:
     record_kt_gpu_expert_distribution: bool = False
     kt_enable_dynamic_expert_update: bool = False
     kt_expert_placement_strategy: str = "uniform"
+    kt_weight_prefix: Optional[str] = None
+    kt_num_layers_override: Optional[int] = None
+    kt_mtp_enable: bool = False
+    kt_mtp_weight_path: Optional[str] = None
+    kt_mtp_method: Optional[str] = None
+    kt_mtp_num_gpu_experts: Optional[int] = None
+    kt_mtp_gpu_experts_ratio: Optional[float] = None
+    kt_mtp_max_deferred_experts_per_token: Optional[int] = None
+    kt_mtp_enable_dynamic_expert_update: bool = False
 
     # Diffusion LLM
     dllm_algorithm: Optional[str] = None
@@ -4583,6 +4592,48 @@ class ServerArgs:
                  "front-loading: Fill layers from first MoE layer onwards. "
                  "uniform: Equal experts per layer. "
                  "random: Random placement with fixed seed.",
+        )
+        parser.add_argument(
+            "--kt-mtp-enable",
+            action="store_true",
+            default=ServerArgs.kt_mtp_enable,
+            help="[ktransformers parameter] Enable KT for the speculative draft MTP branch instead of forcing pure-GPU draft MoE.",
+        )
+        parser.add_argument(
+            "--kt-mtp-weight-path",
+            type=str,
+            default=ServerArgs.kt_mtp_weight_path,
+            help="[ktransformers parameter] Optional KT weight path override for the MTP draft branch. Defaults to --kt-weight-path when unset.",
+        )
+        parser.add_argument(
+            "--kt-mtp-method",
+            type=str,
+            default=ServerArgs.kt_mtp_method,
+            help="[ktransformers parameter] KT backend method for the MTP draft branch. Defaults to BF16 when --kt-mtp-enable is set.",
+        )
+        parser.add_argument(
+            "--kt-mtp-num-gpu-experts",
+            type=int,
+            default=ServerArgs.kt_mtp_num_gpu_experts,
+            help="[ktransformers parameter] Per-layer number of MTP draft experts to keep on GPU. Defaults to --kt-num-gpu-experts when unset.",
+        )
+        parser.add_argument(
+            "--kt-mtp-gpu-experts-ratio",
+            type=float,
+            default=ServerArgs.kt_mtp_gpu_experts_ratio,
+            help="[ktransformers parameter] Ratio of MTP draft experts to keep on GPU. Overrides --kt-mtp-num-gpu-experts when set.",
+        )
+        parser.add_argument(
+            "--kt-mtp-max-deferred-experts-per-token",
+            type=int,
+            default=ServerArgs.kt_mtp_max_deferred_experts_per_token,
+            help="[ktransformers parameter] Draft-MTP-only deferred CPU expert count per token. Defaults to --kt-max-deferred-experts-per-token when unset.",
+        )
+        parser.add_argument(
+            "--kt-mtp-enable-dynamic-expert-update",
+            action="store_true",
+            default=ServerArgs.kt_mtp_enable_dynamic_expert_update,
+            help="[ktransformers parameter] Enable KT dynamic GPU expert updates for the MTP draft branch.",
         )
 
         # Diffusion LLM

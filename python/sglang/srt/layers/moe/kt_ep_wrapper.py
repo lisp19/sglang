@@ -104,6 +104,7 @@ class KTConfig:
     num_layers: Optional[int] = None
     gpu_prefill_token_threshold: Optional[int] = None
     kt_enable_dynamic_expert_update: bool = False
+    weight_prefix: Optional[str] = None
 
 
 _SHARED_FULL_CONTEXT = None
@@ -1809,6 +1810,64 @@ def create_kt_config_from_server_args(
     if server_args.kt_weight_path is None:
         return None
 
+    if getattr(server_args, "kt_weight_prefix", None):
+        hf_config = server_args.get_hf_config()
+        if hasattr(hf_config, "text_config"):
+            hf_config = hf_config.text_config
+        num_experts = getattr(hf_config, "num_experts", None)
+        if num_experts is None:
+            logger.warning(
+                "KT draft-MTP mode requested, but num_experts is missing in HF config."
+            )
+            return None
+
+        if server_args.kt_gpu_experts_ratio is not None:
+            num_gpu_experts = int(num_experts * server_args.kt_gpu_experts_ratio)
+        elif server_args.kt_num_gpu_experts is not None:
+            num_gpu_experts = int(server_args.kt_num_gpu_experts)
+        else:
+            logger.warning(
+                "KT draft-MTP mode requested, but neither kt_num_gpu_experts nor kt_gpu_experts_ratio is set."
+            )
+            return None
+
+        num_gpu_experts = max(0, min(num_gpu_experts, num_experts))
+        gpu_experts_mask = torch.zeros(num_experts, dtype=torch.bool, device="cpu")
+        if num_gpu_experts > 0:
+            if server_args.kt_expert_placement_strategy == "random":
+                generator = torch.Generator(device="cpu")
+                generator.manual_seed(42)
+                picked = torch.randperm(num_experts, generator=generator)[
+                    :num_gpu_experts
+                ]
+            else:
+                picked = torch.arange(num_gpu_experts, dtype=torch.long)
+            gpu_experts_mask[picked] = True
+
+        logger.info(
+            "Using KT draft-MTP configuration: layer_idx=%d gpu_experts=%d/%d method=%s prefix=%s",
+            layer_idx,
+            num_gpu_experts,
+            num_experts,
+            server_args.kt_method,
+            server_args.kt_weight_prefix,
+        )
+        return KTConfig(
+            layer_idx=layer_idx,
+            gpu_experts_mask=gpu_experts_mask,
+            cpuinfer_threads=server_args.kt_cpuinfer,
+            threadpool_count=server_args.kt_threadpool_count,
+            numa_nodes=server_args.kt_numa_nodes,
+            weight_path=server_args.kt_weight_path,
+            chunked_prefill_size=server_args.chunked_prefill_size,
+            method=server_args.kt_method,
+            max_deferred_experts_per_token=server_args.kt_max_deferred_experts_per_token,
+            num_layers=getattr(server_args, "kt_num_layers_override", 1),
+            gpu_prefill_token_threshold=server_args.kt_gpu_prefill_token_threshold,
+            kt_enable_dynamic_expert_update=server_args.kt_enable_dynamic_expert_update,
+            weight_prefix=server_args.kt_weight_prefix,
+        )
+
     # Get GPU experts masks (initializes if needed)
     masks = _init_kt_gpu_experts_masks(server_args)
     if masks is None:
@@ -1841,6 +1900,7 @@ def create_kt_config_from_server_args(
         num_layers=num_layers,
         gpu_prefill_token_threshold=server_args.kt_gpu_prefill_token_threshold,
         kt_enable_dynamic_expert_update=server_args.kt_enable_dynamic_expert_update,
+        weight_prefix=getattr(server_args, "kt_weight_prefix", None),
     )
 
 
@@ -2310,6 +2370,7 @@ class KTEPWrapperMethod(FusedMoEMethodBase):
                 method=self.kt_config.method,
                 max_deferred_experts_per_token=layer_max_deferred,
             )
+            self.wrapper.weight_prefix = self.kt_config.weight_prefix
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         """Process weights after loading from checkpoint.

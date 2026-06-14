@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import logging
 import time
 from typing import List, Optional, Tuple
@@ -18,7 +19,7 @@ from sglang.srt.layers.attention.trtllm_mla_backend import (
 )
 from sglang.srt.layers.dp_attention import get_attention_tp_group
 from sglang.srt.layers.moe.utils import (
-    speculative_kt_ep_disabled_context,
+    speculative_kt_ep_context,
     speculative_moe_a2a_backend_context,
     speculative_moe_backend_context,
 )
@@ -79,6 +80,46 @@ def _get_plan_stream(
         return None, contextlib.nullcontext()
 
 
+def _build_draft_server_args(server_args: ServerArgs) -> ServerArgs:
+    draft_server_args = copy.deepcopy(server_args)
+    if not getattr(server_args, "kt_mtp_enable", False):
+        return draft_server_args
+
+    draft_server_args.kt_weight_path = (
+        draft_server_args.kt_mtp_weight_path or draft_server_args.kt_weight_path
+    )
+    # Qwen3.6 MTP experts are BF16 in mtp.safetensors. Draft KT must not
+    # inherit the target model's GPTQ_INT4 method by default.
+    draft_server_args.kt_method = draft_server_args.kt_mtp_method or "BF16"
+    if draft_server_args.kt_mtp_gpu_experts_ratio is not None:
+        draft_server_args.kt_gpu_experts_ratio = (
+            draft_server_args.kt_mtp_gpu_experts_ratio
+        )
+        draft_server_args.kt_num_gpu_experts = None
+    elif draft_server_args.kt_mtp_num_gpu_experts is not None:
+        draft_server_args.kt_num_gpu_experts = (
+            draft_server_args.kt_mtp_num_gpu_experts
+        )
+    if draft_server_args.kt_mtp_max_deferred_experts_per_token is not None:
+        draft_server_args.kt_max_deferred_experts_per_token = (
+            draft_server_args.kt_mtp_max_deferred_experts_per_token
+        )
+    draft_server_args.kt_enable_dynamic_expert_update = (
+        draft_server_args.kt_mtp_enable_dynamic_expert_update
+    )
+    draft_server_args.kt_weight_prefix = "mtp.layers"
+    draft_server_args.kt_num_layers_override = 1
+    logger.info(
+        "KT MTP draft mode enabled: weight_path=%s method=%s num_gpu_experts=%s gpu_ratio=%s prefix=%s",
+        draft_server_args.kt_weight_path,
+        draft_server_args.kt_method,
+        draft_server_args.kt_num_gpu_experts,
+        draft_server_args.kt_gpu_experts_ratio,
+        draft_server_args.kt_weight_prefix,
+    )
+    return draft_server_args
+
+
 class EagleDraftWorker(BaseDraftWorker):
     def __init__(
         self,
@@ -114,8 +155,9 @@ class EagleDraftWorker(BaseDraftWorker):
 
         # Do not capture cuda graph in `TpModelWorker` init,
         # will capture later with init_cuda_graphs()
-        backup_disable_cuda_graph = server_args.disable_cuda_graph
-        server_args.disable_cuda_graph = True
+        draft_server_args = _build_draft_server_args(server_args)
+        backup_disable_cuda_graph = draft_server_args.disable_cuda_graph
+        draft_server_args.disable_cuda_graph = True
 
         # Share the allocator with a target worker.
         # Draft and target worker own their own KV cache pools.
@@ -130,10 +172,10 @@ class EagleDraftWorker(BaseDraftWorker):
             ctx = empty_context()
         with (
             ctx
-        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(draft_server_args):
             # Init draft worker
             self.draft_worker = TpModelWorker(
-                server_args=server_args,
+                server_args=draft_server_args,
                 gpu_id=gpu_id,
                 tp_rank=tp_rank,
                 pp_rank=0,  # FIXME
@@ -167,7 +209,7 @@ class EagleDraftWorker(BaseDraftWorker):
         )
         with self.draft_tp_context(
             self.draft_runner.tp_group
-        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_runner.server_args):
             self.init_attention_backend()
             self.init_cuda_graphs()
 
@@ -668,7 +710,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
             model_worker_batch.capture_hidden_mode = CaptureHiddenMode.LAST
             with self.draft_worker.draft_tp_context(
                 self.draft_worker.draft_runner.tp_group
-            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_worker.draft_runner.server_args):
                 batch_output.next_draft_input = (
                     self.draft_worker._draft_extend_for_prefill(
                         model_worker_batch,
@@ -688,7 +730,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
                 )
             with self.draft_worker.draft_tp_context(
                 self.draft_worker.draft_runner.tp_group
-            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_worker.draft_runner.server_args):
                 verify_input: EagleVerifyInput = self.draft_worker.draft(
                     model_worker_batch
                 )
@@ -697,7 +739,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
             batch_output = self.verify(model_worker_batch)
             with self.draft_worker.draft_tp_context(
                 self.draft_worker.draft_runner.tp_group
-            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_worker.draft_runner.server_args):
                 self.draft_worker._draft_extend_for_decode(
                     model_worker_batch, batch_output
                 )
