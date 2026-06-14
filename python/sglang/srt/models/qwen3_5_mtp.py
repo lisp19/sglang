@@ -112,8 +112,8 @@ class Qwen3_5ForCausalLMMTP(nn.Module):
             forward_batch.forward_mode.is_extend()
             and forward_batch.contains_mm_inputs()
             and not forward_batch.forward_mode.is_draft_extend()
+            and input_embeds is not None
         ):
-            assert input_embeds is not None
             input_embeds = torch.cat(
                 [input_embeds[:-1], self.model.embed_tokens(input_ids[-1].unsqueeze(0))]
             )
