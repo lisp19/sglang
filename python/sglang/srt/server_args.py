@@ -2513,6 +2513,14 @@ class ServerArgs:
                     "eagle speculative decoding."
                 )
 
+            if self.kt_mtp_enable and not self.disable_overlap_schedule:
+                self.disable_overlap_schedule = True
+                logger.warning(
+                    "Overlap scheduler is disabled for KT MTP draft mode. "
+                    "This keeps the draft path on the more stable non-overlap "
+                    "execution path while KT-backed MTP support is under development."
+                )
+
             model_arch = self.get_model_config().hf_config.architectures[0]
             if model_arch in [
                 "DeepseekV32ForCausalLM",
