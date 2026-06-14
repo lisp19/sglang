@@ -35,15 +35,21 @@ def build_draft_server_args(server_args: ServerArgs) -> ServerArgs:
     )
     if draft_server_args.speculative_draft_attention_backend is None:
         draft_server_args.speculative_draft_attention_backend = "triton"
+    if (
+        draft_server_args.speculative_draft_attention_backend == "triton"
+        and draft_server_args.kv_cache_dtype == "fp8_e4m3"
+    ):
+        draft_server_args.kv_cache_dtype = "auto"
     draft_server_args.kt_weight_prefix = "mtp.layers"
     draft_server_args.kt_num_layers_override = 1
     logger.info(
-        "KT MTP draft mode enabled: weight_path=%s method=%s num_gpu_experts=%s gpu_ratio=%s prefix=%s draft_attn=%s",
+        "KT MTP draft mode enabled: weight_path=%s method=%s num_gpu_experts=%s gpu_ratio=%s prefix=%s draft_attn=%s draft_kv_cache_dtype=%s",
         draft_server_args.kt_weight_path,
         draft_server_args.kt_method,
         draft_server_args.kt_num_gpu_experts,
         draft_server_args.kt_gpu_experts_ratio,
         draft_server_args.kt_weight_prefix,
         draft_server_args.speculative_draft_attention_backend,
+        draft_server_args.kv_cache_dtype,
     )
     return draft_server_args
