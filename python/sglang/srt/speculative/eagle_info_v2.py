@@ -196,6 +196,14 @@ class EagleDraftInputV2Mixin:
         batch.extend_seq_lens = [num_draft_tokens for _ in range(len(batch.seq_lens))]
         batch.extend_prefix_lens = seq_lens_cpu_.tolist()
         batch.extend_num_tokens = extend_num_tokens
+        # Draft-extend-v2 is a synthetic extend used only to materialize draft KV
+        # cache for speculated tokens. Reusing request-level Mamba tracking state
+        # from the target batch can corrupt hybrid-linear metadata and has caused
+        # native crashes on the KT MTP path. Disable tracking for this transient
+        # draft batch and let the draft runner treat it as a plain extend.
+        batch.mamba_track_indices = None
+        batch.mamba_track_mask = None
+        batch.mamba_track_seqlens = None
         batch.capture_hidden_mode = CaptureHiddenMode.FULL
         batch.forward_mode = (
             ForwardMode.IDLE
