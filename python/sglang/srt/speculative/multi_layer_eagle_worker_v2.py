@@ -20,7 +20,7 @@ import torch
 
 from sglang.srt.environ import envs
 from sglang.srt.layers.moe.utils import (
-    speculative_kt_ep_disabled_context,
+    speculative_kt_ep_context,
     speculative_moe_backend_context,
 )
 from sglang.srt.managers.schedule_batch import ModelWorkerBatch
@@ -32,6 +32,7 @@ from sglang.srt.speculative.base_spec_worker import BaseDraftWorker, BaseSpecWor
 from sglang.srt.speculative.eagle_info import EagleDraftInput, EagleVerifyInput
 from sglang.srt.speculative.eagle_info_v2 import fill_new_verified_id
 from sglang.srt.speculative.eagle_utils import TreeMaskMode, build_tree_kernel_efficient
+from sglang.srt.speculative.kt_mtp_utils import build_draft_server_args
 from sglang.srt.speculative.multi_layer_eagle_draft_extend_cuda_graph_runner import (
     MultiLayerEagleMultiStepDraftExtendCudaGraphRunner,
 )
@@ -105,18 +106,19 @@ class MultiLayerEagleDraftWorker(BaseDraftWorker):
 
         # Do not capture cuda graph in `TpModelWorker` init,
         # will capture later with init_cuda_graphs()
-        backup_disable_cuda_graph = server_args.disable_cuda_graph
-        server_args.disable_cuda_graph = True
+        draft_server_args = build_draft_server_args(server_args)
+        backup_disable_cuda_graph = draft_server_args.disable_cuda_graph
+        draft_server_args.disable_cuda_graph = True
 
         # Share the allocator with a target worker.
         # Draft and target worker own their own KV cache pools.
         self.req_to_token_pool, self.token_to_kv_pool_allocator = (
             target_worker.get_memory_pool()
         )
-        with empty_context(), speculative_moe_backend_context(), speculative_kt_ep_disabled_context():
+        with empty_context(), speculative_moe_backend_context(), speculative_kt_ep_context(draft_server_args):
             # Init draft worker
             self.draft_worker = TpModelWorker(
-                server_args=server_args,
+                server_args=draft_server_args,
                 gpu_id=gpu_id,
                 tp_rank=tp_rank,
                 pp_rank=0,  # FIXME
@@ -157,7 +159,7 @@ class MultiLayerEagleDraftWorker(BaseDraftWorker):
         )
         with self.draft_tp_context(
             self.draft_runner_list[0].tp_group
-        ), speculative_moe_backend_context(), speculative_kt_ep_disabled_context():
+        ), speculative_moe_backend_context(), speculative_kt_ep_context(self.draft_runner_list[0].server_args):
             self.init_attention_backend()
             self.init_cuda_graphs()
 

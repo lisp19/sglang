@@ -11,7 +11,7 @@ from sglang.srt.hardware_backend.npu.graph_runner.eagle_draft_npu_graph_runner i
 from sglang.srt.layers.dp_attention import get_attention_tp_group
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.moe.utils import (
-    speculative_kt_ep_disabled_context,
+    speculative_kt_ep_context,
     speculative_moe_a2a_backend_context,
     speculative_moe_backend_context,
 )
@@ -47,6 +47,7 @@ from sglang.srt.speculative.eagle_utils import (
     build_tree_kernel_efficient,
     organize_draft_results,
 )
+from sglang.srt.speculative.kt_mtp_utils import build_draft_server_args
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.speculative.spec_utils import (
     assign_draft_cache_locs,
@@ -104,13 +105,16 @@ class EAGLEWorker(TpModelWorker):
             server_args.speculative_algorithm
         )
 
+        draft_server_args = build_draft_server_args(server_args)
         # Override the context length of the draft model to be the same as the target model.
-        server_args.context_length = target_worker.model_runner.model_config.context_len
+        draft_server_args.context_length = (
+            target_worker.model_runner.model_config.context_len
+        )
 
         # Do not capture cuda graph in `super().__init__()`
         # It will be captured later.
-        backup_disable_cuda_graph = server_args.disable_cuda_graph
-        server_args.disable_cuda_graph = True
+        backup_disable_cuda_graph = draft_server_args.disable_cuda_graph
+        draft_server_args.disable_cuda_graph = True
         # Share the allocator with a target worker.
         # Draft and target worker own their own KV cache pools.
         self.req_to_token_pool, self.token_to_kv_pool_allocator = (
@@ -139,9 +143,9 @@ class EAGLEWorker(TpModelWorker):
             ctx = empty_context()
         with (
             ctx
-        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(draft_server_args):
             super().__init__(
-                server_args=server_args,
+                server_args=draft_server_args,
                 gpu_id=gpu_id,
                 tp_rank=tp_rank,
                 pp_rank=0,  # FIXME
@@ -201,7 +205,7 @@ class EAGLEWorker(TpModelWorker):
             )
         with self.draft_tp_context(
             self.draft_model_runner.tp_group
-        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context():
+        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_model_runner.server_args):
             self.init_attention_backend()
             self.init_cuda_graphs()
 
@@ -294,7 +298,7 @@ class EAGLEWorker(TpModelWorker):
             )
             with self.draft_tp_context(
                 self.draft_model_runner.tp_group
-            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_model_runner.server_args):
                 self.forward_draft_extend(
                     batch,
                     logits_output.hidden_states,
@@ -311,7 +315,7 @@ class EAGLEWorker(TpModelWorker):
         else:
             with self.draft_tp_context(
                 self.draft_model_runner.tp_group
-            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_model_runner.server_args):
                 spec_info = self.draft(batch)
             logits_output, verify_output, model_worker_batch, can_run_cuda_graph = (
                 self.verify(batch, spec_info)
@@ -319,7 +323,7 @@ class EAGLEWorker(TpModelWorker):
 
             with self.draft_tp_context(
                 self.draft_model_runner.tp_group
-            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+            ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_model_runner.server_args):
                 # NOTE: We should use `check_forward_draft_extend_after_decode`
                 # when DP attention is enabled, but it is slow. Skip it for now.
                 if (

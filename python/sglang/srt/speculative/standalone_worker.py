@@ -4,13 +4,14 @@ from typing import Optional
 import torch
 
 from sglang.srt.layers.moe.utils import (
-    speculative_kt_ep_disabled_context,
+    speculative_kt_ep_context,
     speculative_moe_a2a_backend_context,
     speculative_moe_backend_context,
 )
 from sglang.srt.managers.tp_worker import TpModelWorker
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.eagle_worker import EAGLEWorker
+from sglang.srt.speculative.kt_mtp_utils import build_draft_server_args
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.speculative.spec_utils import draft_tp_context, load_token_map
 from sglang.srt.utils import empty_context, get_bool_env_var, is_cuda
@@ -50,13 +51,16 @@ class StandaloneWorker(EAGLEWorker):
             server_args.speculative_algorithm
         )
 
+        draft_server_args = build_draft_server_args(server_args)
         # Override the context length of the draft model to be the same as the target model.
-        server_args.context_length = target_worker.model_runner.model_config.context_len
+        draft_server_args.context_length = (
+            target_worker.model_runner.model_config.context_len
+        )
 
         # Do not capture cuda graph in `super().__init__()`
         # It will be captured later.
-        backup_disable_cuda_graph = server_args.disable_cuda_graph
-        server_args.disable_cuda_graph = True
+        backup_disable_cuda_graph = draft_server_args.disable_cuda_graph
+        draft_server_args.disable_cuda_graph = True
         # Share the allocator with a target worker.
         # Draft and target worker own their own KV cache pools.
         self.req_to_token_pool, self.token_to_kv_pool_allocator = (
@@ -64,19 +68,19 @@ class StandaloneWorker(EAGLEWorker):
         )
 
         # Load hot token ids
-        if server_args.speculative_token_map is not None:
-            self.hot_token_id = load_token_map(server_args.speculative_token_map)
-            server_args.json_model_override_args = (
+        if draft_server_args.speculative_token_map is not None:
+            self.hot_token_id = load_token_map(draft_server_args.speculative_token_map)
+            draft_server_args.json_model_override_args = (
                 f'{{"hot_vocab_size": {len(self.hot_token_id)}}}'
             )
         else:
             self.hot_token_id = None
 
         # Init draft worker
-        with empty_context(), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+        with empty_context(), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(draft_server_args):
             TpModelWorker.__init__(
                 self,
-                server_args=server_args,
+                server_args=draft_server_args,
                 gpu_id=gpu_id,
                 tp_rank=tp_rank,
                 pp_rank=0,  # FIXME
@@ -99,7 +103,7 @@ class StandaloneWorker(EAGLEWorker):
         )
         with self.draft_tp_context(
             self.draft_model_runner.tp_group
-        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_disabled_context():
+        ), speculative_moe_backend_context(), speculative_moe_a2a_backend_context(), speculative_kt_ep_context(self.draft_model_runner.server_args):
             self.init_attention_backend()
             self.init_cuda_graphs()
 
