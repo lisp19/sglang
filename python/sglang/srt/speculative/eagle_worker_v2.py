@@ -113,7 +113,7 @@ class EagleDraftWorker(BaseDraftWorker):
 
         # Do not capture cuda graph in `TpModelWorker` init,
         # will capture later with init_cuda_graphs()
-        draft_server_args = _build_draft_server_args(server_args)
+        draft_server_args = build_draft_server_args(server_args)
         backup_disable_cuda_graph = draft_server_args.disable_cuda_graph
         draft_server_args.disable_cuda_graph = True
 

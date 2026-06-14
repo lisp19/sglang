@@ -4635,6 +4635,18 @@ class ServerArgs:
             default=ServerArgs.kt_mtp_enable_dynamic_expert_update,
             help="[ktransformers parameter] Enable KT dynamic GPU expert updates for the MTP draft branch.",
         )
+        parser.add_argument(
+            "--kt-weight-prefix",
+            type=str,
+            default=ServerArgs.kt_weight_prefix,
+            help=argparse.SUPPRESS,
+        )
+        parser.add_argument(
+            "--kt-num-layers-override",
+            type=int,
+            default=ServerArgs.kt_num_layers_override,
+            help=argparse.SUPPRESS,
+        )
 
         # Diffusion LLM
         parser.add_argument(
