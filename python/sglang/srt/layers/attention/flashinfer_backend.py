@@ -1582,6 +1582,10 @@ class FlashInferMultiStepDraftBackend:
                 max_bs, max_num_tokens, kv_indices_buf=self.cuda_graph_kv_indices[i]
             )
 
+    def on_after_cuda_graph_warmup_pass(self):
+        for backend in self.attn_backends:
+            backend.on_after_cuda_graph_warmup_pass()
+
     def init_forward_metadata_capture_cuda_graph(self, forward_batch: ForwardBatch):
         def call_fn(i, forward_batch):
             self.attn_backends[i].init_forward_metadata_capture_cuda_graph(
