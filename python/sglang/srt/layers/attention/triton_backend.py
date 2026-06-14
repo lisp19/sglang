@@ -1171,6 +1171,10 @@ class TritonMultiStepDraftBackend:
                 cuda_graph_num_kv_splits_buf=self.cuda_graph_num_kv_splits,
             )
 
+    def on_after_cuda_graph_warmup_pass(self):
+        for backend in self.attn_backends:
+            backend.on_after_cuda_graph_warmup_pass()
+
     def init_forward_metadata_capture_cuda_graph(self, forward_batch: ForwardBatch):
         def call_fn(i, forward_batch):
             self.attn_backends[i].init_forward_metadata_capture_cuda_graph(
