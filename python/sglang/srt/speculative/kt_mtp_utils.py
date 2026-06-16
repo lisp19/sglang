@@ -40,10 +40,6 @@ def build_draft_server_args(server_args: ServerArgs) -> ServerArgs:
         and draft_server_args.kv_cache_dtype == "fp8_e4m3"
     ):
         draft_server_args.kv_cache_dtype = "auto"
-    # Prefer keeping a CPU backup for draft-only weights so the MTP draft path
-    # can be isolated from the target model's long-lived GPU parameters when the
-    # memory saver stack is available.
-    draft_server_args.enable_draft_weights_cpu_backup = True
     draft_server_args.kt_weight_prefix = "mtp.layers"
     draft_server_args.kt_num_layers_override = 1
     logger.info(
