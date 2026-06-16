@@ -344,6 +344,22 @@ class SchedulerOutputProcessorMixin:
         spec-v2 data path under non-overlap mode, so handle both CPU and GPU
         tensors here.
         """
+        if result.accepted_token_ids_cpu is not None:
+            predict_tokens = result.accepted_token_ids_cpu
+            accept_lens = [len(tokens) for tokens in predict_tokens]
+            result.num_accepted_tokens = sum(accept_lens) - len(batch.reqs)
+            result.accept_length_per_req_cpu = [x - 1 for x in accept_lens]
+
+            for i, req in enumerate(batch.reqs):
+                req.kv_committed_len += accept_lens[i]
+                req.spec_verify_ct += 1
+
+                accepted_draft_tokens = result.accept_length_per_req_cpu[i]
+                req.spec_accepted_tokens += accepted_draft_tokens
+                req.update_spec_acceptance_histogram(accepted_draft_tokens)
+
+            return predict_tokens
+
         next_token_ids_tensor = result.next_token_ids
         accept_lens_tensor = result.accept_lens
 

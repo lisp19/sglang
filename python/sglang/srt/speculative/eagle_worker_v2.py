@@ -716,6 +716,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
                 self.draft_worker._draft_extend_for_decode(
                     model_worker_batch, batch_output
                 )
+                self._materialize_decode_outputs_for_scheduler(batch_output)
             return batch_output
 
     def verify(self, batch: ModelWorkerBatch):
@@ -835,6 +836,30 @@ class EAGLEWorkerV2(BaseSpecWorker):
             next_draft_input=next_draft_input,
             accept_lens=accept_length,
         )
+
+    def _materialize_decode_outputs_for_scheduler(
+        self, batch_output: GenerationBatchResult
+    ) -> None:
+        """Snapshot accepted speculative tokens on CPU after draft extend.
+
+        The non-overlap KT-MTP path keeps GPU draft state alive for the next
+        decode step, but the scheduler only needs a stable host-side copy of
+        the accepted token slices for request accounting and output updates.
+        Materializing that view here avoids touching transient GPU buffers again
+        during scheduler output processing.
+        """
+        if batch_output.accept_lens is None or batch_output.next_token_ids is None:
+            return
+
+        accept_lens_cpu = batch_output.accept_lens.detach().cpu().tolist()
+        next_token_ids_cpu = batch_output.next_token_ids.detach().cpu().tolist()
+        stride = self.speculative_num_draft_tokens
+
+        batch_output.accepted_token_ids_cpu = [
+            next_token_ids_cpu[i * stride : i * stride + accept_lens_cpu[i]]
+            for i in range(len(accept_lens_cpu))
+        ]
+        batch_output.accept_length_per_req_cpu = [x - 1 for x in accept_lens_cpu]
 
     def move_accepted_tokens_to_target_kvcache(
         self,
