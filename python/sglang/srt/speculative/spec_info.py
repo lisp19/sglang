@@ -73,6 +73,10 @@ class SpeculativeAlgorithm(Enum):
             return MultiLayerEagleWorker
 
         elif self.is_eagle():
+            if server_args.kt_mtp_enable:
+                from sglang.srt.speculative.eagle_worker_v2 import EAGLEWorkerV2
+
+                return EAGLEWorkerV2
             if enable_overlap:
                 from sglang.srt.speculative.eagle_worker_v2 import EAGLEWorkerV2
 
