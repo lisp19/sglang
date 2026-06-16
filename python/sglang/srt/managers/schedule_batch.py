@@ -1938,7 +1938,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     @property
     def is_spec_v2(self):
         # FIXME: finally deprecate is_spec_v2
-        ret = self.enable_overlap and not self.spec_algorithm.is_none()
+        server_args = get_global_server_args()
+        ret = (
+            (self.enable_overlap or server_args.kt_mtp_enable)
+            and not self.spec_algorithm.is_none()
+        )
         assert not ret or self.spec_algorithm.supports_spec_v2()
         return ret
 
