@@ -818,12 +818,12 @@ class EAGLEWorkerV2(BaseSpecWorker):
         new_seq_lens = batch.seq_lens + accept_length
         verify_done = torch.get_device_module(self.device).Event()
         verify_done.record()
+        verified_token_matrix = predict[accept_index].clone()
 
         if not batch.forward_mode.is_idle():
-            all_verified_id = predict[accept_index]
             verified_id = torch.empty_like(accept_length, dtype=torch.int32)
             fill_new_verified_id[(bs,)](
-                all_verified_id,
+                verified_token_matrix,
                 accept_length,
                 verified_id,
                 self.speculative_num_draft_tokens,
@@ -835,6 +835,10 @@ class EAGLEWorkerV2(BaseSpecWorker):
         accept_lens_cpu = (
             new_seq_lens.detach().cpu() - batch.seq_lens_cpu.to(device="cpu")
         ).tolist()
+        accepted_token_ids_cpu = []
+        verified_token_matrix_cpu = verified_token_matrix.detach().cpu().tolist()
+        for i, accept_len in enumerate(accept_lens_cpu):
+            accepted_token_ids_cpu.append(verified_token_matrix_cpu[i][:accept_len])
 
         # Construct the next draft input
         next_draft_input = EagleDraftInput(
@@ -849,6 +853,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
             can_run_cuda_graph=can_run_cuda_graph,
             next_draft_input=next_draft_input,
             accept_lens=accept_length,
+            accepted_token_ids_cpu=accepted_token_ids_cpu,
             accept_length_per_req_cpu=[x - 1 for x in accept_lens_cpu],
         )
 
@@ -864,6 +869,8 @@ class EAGLEWorkerV2(BaseSpecWorker):
         during scheduler output processing.
         """
         if batch_output.accept_lens is None or batch_output.next_token_ids is None:
+            return
+        if batch_output.accepted_token_ids_cpu is not None:
             return
 
         accept_lens_cpu = None
