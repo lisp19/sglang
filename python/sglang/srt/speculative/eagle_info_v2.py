@@ -248,12 +248,20 @@ class EagleVerifyInputV2Mixin:
         )
         batch.capture_hidden_mode = CaptureHiddenMode.FULL
         verify_forward_batch = ForwardBatch.init_new(batch, target_worker.model_runner)
+        verify_forward_batch.disable_cuda_graph = False
 
         # Run attention backend plan and cuda graph preparation
         can_run_cuda_graph = bool(
             target_worker.model_runner.graph_runner
             and target_worker.model_runner.graph_runner.can_run(verify_forward_batch)
         )
+        if get_global_server_args().kt_mtp_enable:
+            # KT-backed MTP currently crashes inside target verify cuda-graph
+            # replay on the A2 path. Keep TARGET_VERIFY on the eager forward
+            # path while the underlying graph compatibility is still being
+            # repaired.
+            verify_forward_batch.disable_cuda_graph = True
+            can_run_cuda_graph = False
         if can_run_cuda_graph:
             target_worker.model_runner.graph_runner.replay_prepare(verify_forward_batch)
         else:

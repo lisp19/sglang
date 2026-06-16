@@ -2527,6 +2527,7 @@ class ModelRunner(ModelRunnerKVCacheMixin):
             mode_check()
             and self.graph_runner
             and self.graph_runner.can_run(forward_batch)
+            and not getattr(forward_batch, "disable_cuda_graph", False)
         )
 
         if (
