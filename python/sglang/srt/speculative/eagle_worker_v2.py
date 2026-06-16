@@ -813,7 +813,6 @@ class EAGLEWorkerV2(BaseSpecWorker):
         new_seq_lens = batch.seq_lens + accept_length
         verify_done = torch.get_device_module(self.device).Event()
         verify_done.record()
-        accepted_indices = accept_index[accept_index != -1].clone()
         verified_token_matrix = predict[accept_index].clone()
 
         if not batch.forward_mode.is_idle():
@@ -842,10 +841,6 @@ class EAGLEWorkerV2(BaseSpecWorker):
             new_seq_lens=new_seq_lens,
             verify_done=verify_done,
         )
-        logits_output.hidden_states = logits_output.hidden_states[accepted_indices].clone()
-        logits_output.next_token_logits = logits_output.next_token_logits[
-            accepted_indices
-        ].clone()
 
         return GenerationBatchResult(
             logits_output=logits_output,
