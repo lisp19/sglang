@@ -346,6 +346,19 @@ class SchedulerOutputProcessorMixin:
         """
         next_token_ids_tensor = result.next_token_ids
         accept_lens_tensor = result.accept_lens
+
+        # Non-overlap KT-MTP keeps next_draft_input on GPU for the next decode
+        # step, but output processing itself only needs host-side accepted token
+        # ids and lengths. Materialize those two tensors on CPU explicitly
+        # before converting to Python lists; directly calling `.tolist()` on the
+        # live device tensors has been unstable on this path.
+        if next_token_ids_tensor.device.type != "cpu":
+            next_token_ids_tensor = next_token_ids_tensor.to(device="cpu")
+            result.next_token_ids = next_token_ids_tensor
+        if accept_lens_tensor.device.type != "cpu":
+            accept_lens_tensor = accept_lens_tensor.to(device="cpu")
+            result.accept_lens = accept_lens_tensor
+
         next_token_ids = next_token_ids_tensor.tolist()
         accept_lens = accept_lens_tensor.tolist()
         result.num_accepted_tokens = sum(accept_lens) - len(batch.reqs)
