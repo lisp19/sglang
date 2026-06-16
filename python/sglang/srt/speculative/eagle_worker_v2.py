@@ -806,6 +806,15 @@ class EAGLEWorkerV2(BaseSpecWorker):
             accept_length,
             accept_index,
         ) = verify_input.sample(batch, logits_output, vocab_mask)
+        # `verify_input.sample()` produces small speculative metadata tensors that
+        # are reused by both draft-extend planning and scheduler output
+        # processing. On the KT-MTP non-overlap path we have seen native crashes
+        # when these tensors are consumed later, which suggests the original
+        # storage can be too short-lived. Clone them immediately onto owned GPU
+        # storage before they leave verify().
+        predict = predict.clone()
+        accept_length = accept_length.clone()
+        accept_index = accept_index.clone()
         new_seq_lens = batch.seq_lens + accept_length
         verify_done = torch.get_device_module(self.device).Event()
         verify_done.record()
@@ -819,8 +828,10 @@ class EAGLEWorkerV2(BaseSpecWorker):
                 verified_id,
                 self.speculative_num_draft_tokens,
             )
+            verified_id = verified_id.clone()
         else:
             verified_id = torch.empty((0,), device=self.device, dtype=torch.int32)
+        new_seq_lens = new_seq_lens.clone()
 
         # Construct the next draft input
         next_draft_input = EagleDraftInput(
