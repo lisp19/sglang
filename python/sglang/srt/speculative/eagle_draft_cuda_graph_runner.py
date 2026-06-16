@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import bisect
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -34,6 +35,9 @@ from sglang.srt.utils import (
 
 if TYPE_CHECKING:
     from sglang.srt.speculative.eagle_worker import EAGLEWorker
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -382,6 +386,15 @@ class EAGLEDraftCudaGraphRunner:
         num_tokens = bs * self.num_tokens_per_bs
 
         # Common inputs
+        if forward_batch.spec_info.topk_p is None or forward_batch.spec_info.topk_p.shape[0] != raw_bs:
+            logger.warning(
+                "[kt-mtp-debug] unexpected draft replay shapes: raw_bs=%s topk_p=%s topk_index=%s hidden_states=%s seq_lens=%s",
+                raw_bs,
+                None if forward_batch.spec_info.topk_p is None else tuple(forward_batch.spec_info.topk_p.shape),
+                None if forward_batch.spec_info.topk_index is None else tuple(forward_batch.spec_info.topk_index.shape),
+                None if forward_batch.spec_info.hidden_states is None else tuple(forward_batch.spec_info.hidden_states.shape),
+                tuple(forward_batch.seq_lens.shape) if forward_batch.seq_lens is not None else None,
+            )
         buffers.seq_lens[:raw_bs].copy_(forward_batch.seq_lens)
         buffers.out_cache_loc[: raw_num_token * self.speculative_num_steps].copy_(
             forward_batch.out_cache_loc

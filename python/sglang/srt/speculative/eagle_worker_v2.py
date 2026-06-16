@@ -512,6 +512,21 @@ class EagleDraftWorker(BaseDraftWorker):
             probs, self.topk, dim=-1
         )
         next_draft_input.hidden_states = logits_output.hidden_states
+        logger.info(
+            "[kt-mtp-debug] prefill draft state shapes: topk_p=%s topk_index=%s hidden_states=%s seq_lens=%s",
+            tuple(next_draft_input.topk_p.shape)
+            if next_draft_input.topk_p is not None
+            else None,
+            tuple(next_draft_input.topk_index.shape)
+            if next_draft_input.topk_index is not None
+            else None,
+            tuple(next_draft_input.hidden_states.shape)
+            if next_draft_input.hidden_states is not None
+            else None,
+            tuple(next_draft_input.new_seq_lens.shape)
+            if next_draft_input.new_seq_lens is not None
+            else None,
+        )
         return next_draft_input
 
     def _draft_extend_for_decode(
