@@ -337,12 +337,17 @@ class SchedulerOutputProcessorMixin:
     def _resolve_spec_overlap_token_ids(
         self: Scheduler, result: GenerationBatchResult, batch: ScheduleBatch
     ) -> List[List[int]]:
-        """Resolve the padding next token ids for speculative decoding with overlap."""
-        assert result.next_token_ids.is_cpu
-        assert result.accept_lens.is_cpu
+        """Resolve accepted token ids for speculative decoding.
 
-        next_token_ids = result.next_token_ids.tolist()
-        accept_lens = result.accept_lens.tolist()
+        Historically this helper only served overlap mode, where the batch
+        result had already been copied to CPU. KT-MTP currently reuses the same
+        spec-v2 data path under non-overlap mode, so handle both CPU and GPU
+        tensors here.
+        """
+        next_token_ids_tensor = result.next_token_ids
+        accept_lens_tensor = result.accept_lens
+        next_token_ids = next_token_ids_tensor.tolist()
+        accept_lens = accept_lens_tensor.tolist()
         result.num_accepted_tokens = sum(accept_lens) - len(batch.reqs)
         result.accept_length_per_req_cpu = [x - 1 for x in accept_lens]
 
