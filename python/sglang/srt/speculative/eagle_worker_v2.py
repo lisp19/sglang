@@ -832,6 +832,9 @@ class EAGLEWorkerV2(BaseSpecWorker):
         else:
             verified_id = torch.empty((0,), device=self.device, dtype=torch.int32)
         new_seq_lens = new_seq_lens.clone()
+        accept_lens_cpu = (
+            new_seq_lens.detach().cpu() - batch.seq_lens_cpu.to(device="cpu")
+        ).tolist()
 
         # Construct the next draft input
         next_draft_input = EagleDraftInput(
@@ -846,6 +849,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
             can_run_cuda_graph=can_run_cuda_graph,
             next_draft_input=next_draft_input,
             accept_lens=accept_length,
+            accept_length_per_req_cpu=[x - 1 for x in accept_lens_cpu],
         )
 
     def _materialize_decode_outputs_for_scheduler(
@@ -862,7 +866,11 @@ class EAGLEWorkerV2(BaseSpecWorker):
         if batch_output.accept_lens is None or batch_output.next_token_ids is None:
             return
 
-        accept_lens_cpu = batch_output.accept_lens.detach().cpu().tolist()
+        accept_lens_cpu = None
+        if batch_output.accept_length_per_req_cpu is not None:
+            accept_lens_cpu = [x + 1 for x in batch_output.accept_length_per_req_cpu]
+        else:
+            accept_lens_cpu = batch_output.accept_lens.detach().cpu().tolist()
         next_token_ids_cpu = batch_output.next_token_ids.detach().cpu().tolist()
         stride = self.speculative_num_draft_tokens
 
@@ -870,7 +878,6 @@ class EAGLEWorkerV2(BaseSpecWorker):
             next_token_ids_cpu[i * stride : i * stride + accept_lens_cpu[i]]
             for i in range(len(accept_lens_cpu))
         ]
-        batch_output.accept_length_per_req_cpu = [x - 1 for x in accept_lens_cpu]
 
     def move_accepted_tokens_to_target_kvcache(
         self,
