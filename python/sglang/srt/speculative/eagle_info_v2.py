@@ -1,6 +1,4 @@
 from __future__ import annotations
-
-import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -9,7 +7,6 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 
-from sglang.srt.layers.sampler import apply_custom_logit_processor
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import ModelWorkerBatch, ScheduleBatch
 from sglang.srt.managers.utils import get_alloc_len_per_decode
@@ -299,31 +296,6 @@ class EagleVerifyInputV2Mixin:
         next_token_logits = logits_output.next_token_logits
         device = batch.input_ids.device
 
-        if bs != len(sampling_info):
-            sampling_info = copy.deepcopy(sampling_info)
-            sampling_info.filter_batch(self.retrive_index.tolist(), self.retrive_index)
-
-        if sampling_info.has_custom_logit_processor:
-            apply_custom_logit_processor(
-                next_token_logits,
-                sampling_info,
-                num_tokens_in_batch=self.draft_token_num,
-            )
-
-        if (
-            sampling_info.penalizer_orchestrator.is_required
-            or sampling_info.logit_bias is not None
-        ):
-            linear_penalty = torch.zeros(
-                (bs, next_token_logits.shape[1]),
-                dtype=torch.float32,
-                device=device,
-            )
-            sampling_info.apply_logits_bias(linear_penalty)
-            next_token_logits.add_(
-                torch.repeat_interleave(linear_penalty, self.draft_token_num, dim=0)
-            )
-
         # Apply grammar mask if provided
         if vocab_mask is not None:
             assert self.grammar is not None
@@ -333,8 +305,7 @@ class EagleVerifyInputV2Mixin:
 
         candidates = self.draft_token.reshape(bs, self.draft_token_num)
         predict_shape = list(next_token_logits.shape)[:-1]
-        predict_shape[-1] += 1
-        predict = torch.empty(predict_shape, dtype=torch.int32, device=device)
+        predict = torch.zeros(predict_shape, dtype=torch.int32, device=device).flatten()
         accept_index = torch.full(
             (bs, self.spec_steps + 1), -1, dtype=torch.int32, device=device
         )
@@ -370,13 +341,12 @@ class EagleVerifyInputV2Mixin:
                     sampling_info.top_ks, self.draft_token_num, dim=0
                 ),
             )  # (bs * num_draft_tokens, vocab_size)
-            if not torch.all(sampling_info.top_ps == 1.0):
-                target_probs = top_p_renorm_prob(
-                    target_probs,
-                    torch.repeat_interleave(
-                        sampling_info.top_ps, self.draft_token_num, dim=0
-                    ),
-                )
+            target_probs = top_p_renorm_prob(
+                target_probs,
+                torch.repeat_interleave(
+                    sampling_info.top_ps, self.draft_token_num, dim=0
+                ),
+            )
             target_probs = target_probs.reshape(bs, self.draft_token_num, -1)
             draft_probs = torch.zeros_like(target_probs)
 
