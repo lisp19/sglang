@@ -2381,7 +2381,14 @@ class Scheduler(
 
         # Run forward
         if self.is_generation:
-            if self.spec_algorithm.is_none() or self.enable_overlap:
+            if (
+                self.spec_algorithm.is_none()
+                or self.enable_overlap
+                or (
+                    self.spec_algorithm.supports_spec_v2()
+                    and hasattr(self.model_worker, "draft_worker")
+                )
+            ):
                 # In most cases, we use the model worker batch to run the forward.
                 worker_batch_or_batch = batch.get_model_worker_batch()
             else:
