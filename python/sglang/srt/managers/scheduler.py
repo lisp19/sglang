@@ -2457,6 +2457,11 @@ class Scheduler(
                     )
                 future_indices_or_next_token_ids = batch_result.next_token_ids
                 self.update_cache_from_scheduler(batch, batch_result)
+                if batch.is_spec_v2:
+                    batch.spec_info = batch_result.next_draft_input
+                    # Keep the next batch preparation aligned with the updated
+                    # speculative draft state, same as the overlap path.
+                    batch.seq_lens = batch_result.next_draft_input.new_seq_lens
 
             # NOTE: future_indices_or_next_token_ids is used in ScheduleBatch,
             #       which can probably be replaced by future_indices later [TODO(lsyin)].
