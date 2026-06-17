@@ -4965,6 +4965,12 @@ class ServerArgs:
             help="[ktransformers parameter] One-to-one with the number of NUMA nodes (one thread pool per NUMA).",
         )
         parser.add_argument(
+            "--kt-numa-nodes",
+            type=int,
+            nargs="+",
+            help="[ktransformers parameter] Explicit NUMA nodes used by KT threadpools.",
+        )
+        parser.add_argument(
             "--kt-num-gpu-experts",
             type=int,
             help="[ktransformers parameter] The number of GPU experts.",
@@ -4986,6 +4992,11 @@ class ServerArgs:
             type=int,
             default=ServerArgs.kt_gpu_prefill_token_threshold,
             help="[ktransformers parameter] Token threshold for temporarily loading full layers to GPU during prefill.",
+        )
+        parser.add_argument(
+            "--record-kt-gpu-expert-distribution",
+            action="store_true",
+            help="[ktransformers parameter] Record GPU expert distribution for each forward pass.",
         )
         parser.add_argument(
             "--kt-enable-dynamic-expert-update",
