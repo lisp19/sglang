@@ -568,7 +568,11 @@ class ServerArgs:
     kt_cpuinfer: Optional[int] = None
     kt_threadpool_count: Optional[int] = None
     kt_num_gpu_experts: Optional[int] = None
+    kt_gpu_experts_ratio: Optional[float] = None
     kt_max_deferred_experts_per_token: Optional[int] = None
+    kt_gpu_prefill_token_threshold: Optional[int] = None
+    kt_enable_dynamic_expert_update: bool = False
+    kt_expert_placement_strategy: str = "uniform"
 
     # Diffusion LLM
     dllm_algorithm: Optional[str] = None
@@ -4960,10 +4964,35 @@ class ServerArgs:
             help="[ktransformers parameter] The number of GPU experts.",
         )
         parser.add_argument(
+            "--kt-gpu-experts-ratio",
+            type=float,
+            help="[ktransformers parameter] Ratio of total experts to place on GPU (0.0-1.0). "
+            "If set, overrides --kt-num-gpu-experts.",
+        )
+        parser.add_argument(
             "--kt-max-deferred-experts-per-token",
             type=int,
             default=ServerArgs.kt_max_deferred_experts_per_token,
             help="[ktransformers parameter] Maximum number of experts deferred to CPU per token. All MoE layers except the final one use this value; the final layer always uses 0.",
+        )
+        parser.add_argument(
+            "--kt-gpu-prefill-token-threshold",
+            type=int,
+            default=ServerArgs.kt_gpu_prefill_token_threshold,
+            help="[ktransformers parameter] Token threshold for temporarily loading full layers to GPU during prefill.",
+        )
+        parser.add_argument(
+            "--kt-enable-dynamic-expert-update",
+            action="store_true",
+            default=ServerArgs.kt_enable_dynamic_expert_update,
+            help="[ktransformers parameter] Enable dynamic GPU expert updates based on runtime statistics.",
+        )
+        parser.add_argument(
+            "--kt-expert-placement-strategy",
+            type=str,
+            default=ServerArgs.kt_expert_placement_strategy,
+            choices=["frequency", "front-loading", "uniform", "random"],
+            help="[ktransformers parameter] GPU expert placement strategy.",
         )
 
         # Diffusion LLM
