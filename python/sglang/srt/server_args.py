@@ -5746,6 +5746,17 @@ class ServerArgs:
             return False
         return True
 
+    def get_hf_config(self):
+        kwargs = {}
+        hf_config = get_config(
+            self.model_path,
+            trust_remote_code=self.trust_remote_code,
+            revision=self.revision,
+            model_override_args=orjson.loads(self.json_model_override_args),
+            **kwargs,
+        )
+        return hf_config
+
     def get_model_config(self):
         # Lazy init to avoid circular import
         from sglang.srt.configs.model_config import ModelConfig
