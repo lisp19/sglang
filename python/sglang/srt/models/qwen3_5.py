@@ -1128,6 +1128,13 @@ class Qwen3_5ForConditionalGeneration(Qwen3VLForConditionalGeneration):
         torch.cuda.empty_cache()
         torch.cuda.synchronize()
 
+    def set_dflash_layers_to_capture(self, layer_ids: list[int]):
+        if not hasattr(self.model, "set_dflash_layers_to_capture"):
+            raise RuntimeError(
+                "language model does not support DFLASH layer capture."
+            )
+        self.model.set_dflash_layers_to_capture(layer_ids)
+
     def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
         stacked_params_mapping = [
             # (param_name, shard_name, shard_id)
