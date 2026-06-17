@@ -1103,7 +1103,10 @@ class ModelRunner(ModelRunnerKVCacheMixin):
         self.weight_load_mem_usage = before_avail_memory - after_avail_memory
         # Get quantization config from ModelConfig
         # This handles both config.json (standard) and hf_quant_config.json (ModelOpt)
-        quant_str = self.model_config.get_quantization_config_log_str()
+        if hasattr(self.model_config, "get_quantization_config_log_str"):
+            quant_str = self.model_config.get_quantization_config_log_str()
+        else:
+            quant_str = None
 
         logger.info(
             f"Load weight end. "
