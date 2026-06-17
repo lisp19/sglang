@@ -20,12 +20,11 @@ import os
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Type, Union
+from typing import Any, Dict, List, Optional, Type, Union
 
 import torch
 from huggingface_hub import snapshot_download
 
-from sglang.srt.environ import envs
 from sglang.srt.utils import get_bool_env_var
 
 # Conditional import based on SGLANG_USE_MODELSCOPE environment variable
@@ -60,7 +59,6 @@ from sglang.srt.configs import (
     KimiK25Config,
     KimiLinearConfig,
     KimiVLConfig,
-    KimiK25Config,
     LongcatFlashConfig,
     MultiModalityConfig,
     NemotronH_Nano_VL_V2_Config,
@@ -71,15 +69,13 @@ from sglang.srt.configs import (
     Qwen3NextConfig,
     Step3p5Config,
     Step3VLConfig,
-
 )
-
 from sglang.srt.configs.deepseek_ocr import DeepseekVLV2Config
-from sglang.srt.configs.deepseek_v4 import DeepSeekV4Config
 from sglang.srt.configs.internvl import InternVLChatConfig
 from sglang.srt.connector import create_remote_connector
 from sglang.srt.multimodal.customized_mm_processor_utils import _CUSTOMIZED_MM_PROCESSOR
 from sglang.srt.utils import is_remote_url, logger, lru_cache_frozenset, mistral_utils
+from sglang.srt.utils.patch_tokenizer import patch_tokenizer
 
 _CONFIG_REGISTRY: List[Type[PretrainedConfig]] = [
     AfmoeConfig,
@@ -88,12 +84,6 @@ _CONFIG_REGISTRY: List[Type[PretrainedConfig]] = [
     DbrxConfig,
     ExaoneConfig,
     DeepseekVL2Config,
-    # DeepSeekV4Config must be registered eagerly here because
-    # AutoConfig.from_pretrained is called during ModelConfig construction —
-    # well before the auto-discovery in models/registry.py would run a side-
-    # effect registration. The dataclass is lightweight and doesn't pull
-    # DSV4 module deps.
-    DeepSeekV4Config,
     MultiModalityConfig,
     KimiVLConfig,
     InternVLChatConfig,
@@ -184,32 +174,9 @@ def get_hf_text_config(config: PretrainedConfig):
         return config
 
 
-def _peek_is_deepseek_arch(model) -> bool:
-    """Peek the checkpoint's config.json to decide whether to route through the
-    DeepSeek backup-config path. Returns True for DeepSeek-family checkpoints
-    (so the existing config-patching path runs) and False for other models.
-    Fail-open: returns True if the config can't be read, preserving prior behavior."""
-    try:
-        local_path = download_from_hf(str(model))
-        config_file = os.path.join(local_path, "config.json")
-        if not os.path.exists(config_file):
-            return True
-        with open(config_file) as f:
-            cfg = json.load(f)
-        model_type = (cfg.get("model_type") or "").lower()
-        if model_type.startswith("deepseek"):
-            return True
-        archs = cfg.get("architectures") or []
-        return any("deepseek" in str(a).lower() for a in archs)
-    except Exception:
-        return True
-
-
 # Temporary hack for DeepSeek-V3.2 model
-def _load_deepseek_temp_model(
+def _load_deepseek_v32_model(
     model_path: str,
-    model_type: Literal["deepseek_v32", "deepseek_ref"],
-    architecture: Literal["DeepseekV3ForCausalLM", "DeepseekV4ForCausalLM"],
     trust_remote_code: bool = False,
     revision: Optional[str] = None,
     **kwargs,
@@ -217,68 +184,20 @@ def _load_deepseek_temp_model(
     # first get the local path
     local_path = download_from_hf(model_path)
     # then load the config file in json
-    backup_mode = envs.SGLANG_APPLY_CONFIG_BACKUP.get()
-    if backup_mode == "auto":
-        real_config_file = os.path.join(local_path, "config.json")
-        if not os.path.exists(real_config_file):
-            raise RuntimeError(
-                f"SGLANG_APPLY_CONFIG_BACKUP=auto requires the checkpoint's "
-                f"config.json at {real_config_file} to read num_hidden_layers."
-            )
-        with open(real_config_file, "r") as f:
-            num_hidden_layers = json.load(f).get("num_hidden_layers")
-        if not isinstance(num_hidden_layers, int):
-            raise RuntimeError(
-                f"SGLANG_APPLY_CONFIG_BACKUP=auto could not read a numeric "
-                f"num_hidden_layers from {real_config_file} (got {num_hidden_layers!r})."
-            )
-        backup_mode = "small" if num_hidden_layers <= 50 else "large"
-        logger.warning(
-            f"SGLANG_APPLY_CONFIG_BACKUP=auto: checkpoint has "
-            f"num_hidden_layers={num_hidden_layers}, dispatching to {backup_mode!r}."
-        )
-    if backup_mode != "none":
-        backup_file = {
-            "small": "config_backup_small.json",
-            "large": "config_backup_large.json",
-        }.get(backup_mode)
-        if backup_file is None:
-            raise ValueError(
-                f"SGLANG_APPLY_CONFIG_BACKUP={backup_mode!r} is not recognized; "
-                f"use 'none' (off), 'small', 'large', or 'auto'."
-            )
-        config_file = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "configs",
-            backup_file,
-        )
-        logger.warning(
-            f"SGLANG_APPLY_CONFIG_BACKUP={backup_mode}: using packaged {config_file} "
-            f"instead of the checkpoint's config.json at {local_path}."
-        )
-    else:
-        config_file = os.path.join(local_path, "config.json")
+    config_file = os.path.join(local_path, "config.json")
     if not os.path.exists(config_file):
-        raise RuntimeError(f"Can't find config file at {config_file}.")
+        raise RuntimeError(f"Can't find config file in {local_path}.")
 
     with open(config_file, "r") as f:
         config_json = json.load(f)
 
-    config_json["architectures"] = [architecture]
-    # model_type drives which PretrainedConfig class AutoConfig.from_pretrained
-    # picks. For V4 we need DeepSeekV4Config (registered eagerly above) so V4
-    # model code can read its V4-only fields (rope_theta, compress_rope_theta,
-    # compress_ratios, etc.). For V3-class architectures the original
-    # "deepseek_v3" mapping still applies.
-    if architecture == "DeepseekV4ForCausalLM":
-        config_json["model_type"] = "deepseek_v4"
-    else:
-        config_json["model_type"] = "deepseek_v3"
+    config_json["architectures"] = ["DeepseekV3ForCausalLM"]
+    config_json["model_type"] = "deepseek_v3"
 
     tmp_path = os.path.join(tempfile.gettempdir(), "_tmp_config_folder")
     os.makedirs(tmp_path, exist_ok=True)
 
-    unique_path = os.path.join(tmp_path, f"{model_type}_{os.getpid()}")
+    unique_path = os.path.join(tmp_path, f"deepseek_v32_{os.getpid()}")
     with open(unique_path, "w") as f:
         json.dump(config_json, f)
 
@@ -390,15 +309,6 @@ def get_config(
         config = _load_mistral_large_3_for_causal_LM(
             model, trust_remote_code=trust_remote_code, revision=revision, **kwargs
         )
-    elif envs.SGLANG_APPLY_CONFIG_BACKUP.get() != "none" and _peek_is_deepseek_arch(model):
-        config = _load_deepseek_temp_model(
-            model,
-            model_type="deepseek_ref",
-            architecture="DeepseekV4ForCausalLM",
-            trust_remote_code=trust_remote_code,
-            revision=revision,
-            **kwargs,
-        )
     else:
         _ensure_llama_flash_attention2_compat()
         try:
@@ -406,26 +316,11 @@ def get_config(
                 model, trust_remote_code=trust_remote_code, revision=revision, **kwargs
             )
         except ValueError as e:
-            if "deepseek_ref" in str(e):
-                config = _load_deepseek_temp_model(
-                    model,
-                    model_type="deepseek_ref",
-                    architecture="DeepseekV4ForCausalLM",
-                    trust_remote_code=trust_remote_code,
-                    revision=revision,
-                    **kwargs,
-                )
-            elif "deepseek_v32" in str(e):
-                config = _load_deepseek_temp_model(
-                    model,
-                    model_type="deepseek_v32",
-                    architecture="DeepseekV3ForCausalLM",
-                    trust_remote_code=trust_remote_code,
-                    revision=revision,
-                    **kwargs,
-                )
-            else:
+            if not "deepseek_v32" in str(e):
                 raise e
+            config = _load_deepseek_v32_model(
+                model, trust_remote_code=trust_remote_code, revision=revision, **kwargs
+            )
 
     if (
         config.architectures is not None
@@ -666,7 +561,7 @@ def get_tokenizer(
         )
 
     attach_additional_stop_token_ids(tokenizer)
-
+    tokenizer = patch_tokenizer(tokenizer)
     return tokenizer
 
 
