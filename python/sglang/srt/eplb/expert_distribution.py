@@ -126,7 +126,8 @@ class ExpertDistributionRecorder(ABC):
 
 
 class _ExpertDistributionRecorderNoop(ExpertDistributionRecorder):
-    pass
+    def on_gpu_expert_mask(self, layer_idx: int, gpu_experts_mask: torch.Tensor):
+        return
 
 
 class _ExpertDistributionRecorderReal(ExpertDistributionRecorder):
