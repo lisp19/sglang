@@ -162,6 +162,10 @@ class Envs:
     # Model & File Download
     SGLANG_USE_MODELSCOPE = EnvBool(False)
     SGLANG_DISABLED_MODEL_ARCHS = EnvTuple(tuple())
+    # "none" = use checkpoint's config.json, "small"/"large" = force the packaged
+    # config_backup_{small,large}.json, "auto" = pick small/large based on the
+    # checkpoint's num_hidden_layers.
+    SGLANG_APPLY_CONFIG_BACKUP = EnvStr("auto")
 
     # Logging Options
     SGLANG_LOG_GC = EnvBool(False)
@@ -242,7 +246,6 @@ class Envs:
     SGLANG_DISAGGREGATION_HEARTBEAT_MAX_FAILURE = EnvInt(2)
     SGLANG_DISAGGREGATION_WAITING_TIMEOUT = EnvInt(300)
     SGLANG_DISAGGREGATION_NIXL_BACKEND = EnvStr("UCX")
-    SGLANG_DISAGGREGATION_ALL_CP_RANKS_TRANSFER = EnvBool(False)
 
     # Scheduler: others:
     SGLANG_EMPTY_CACHE_INTERVAL = EnvFloat(-1)  # in seconds. Set if you observe high memory accumulation over a long serving period.
@@ -276,11 +279,8 @@ class Envs:
 
     # Hi-Cache
     SGLANG_HICACHE_HF3FS_CONFIG_PATH = EnvStr(None)
-    SGLANG_HICACHE_DECODE_OFFLOAD_STRIDE = EnvInt(None)
     SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR = EnvStr(None)
     SGLANG_HICACHE_NIXL_BACKEND_STORAGE_DIR = EnvStr(None)
-    # Max fraction of cache (by token count) that can be pinned; 0 = disable pinning.
-    SGLANG_HICACHE_MAX_PINNED_RATIO = EnvFloat(0.0)
 
     # Mooncake KV Transfer
     SGLANG_MOONCAKE_CUSTOM_MEM_POOL = EnvStr(None)
@@ -290,7 +290,6 @@ class Envs:
 
     # Mooncake Store
     SGLANG_HICACHE_MOONCAKE_CONFIG_PATH = EnvStr(None)
-    SGLANG_HICACHE_MOONCAKE_REUSE_TE = EnvBool(True)
     MOONCAKE_MASTER = EnvStr(None)
     MOONCAKE_CLIENT = EnvStr(None)
     MOONCAKE_LOCAL_HOSTNAME = EnvStr("localhost")
@@ -315,8 +314,6 @@ class Envs:
     SGLANG_NPU_FORWARD_NATIVE_GELUTANH = EnvBool(False)
     # Forward native implementation for gemma rms norm for model Skywork-Reward-Gemma-2-27B-v0.2
     SGLANG_NPU_FORWARD_NATIVE_GEMMA_RMS_NORM = EnvBool(False)
-    # Delay all-gather after qlora for better performance for Deepseek v3.2
-    SGLANG_USE_AG_AFTER_QLORA = EnvBool(False)
 
     # Quantization
     SGLANG_INT4_WEIGHT = EnvBool(False)
@@ -327,7 +324,6 @@ class Envs:
     SGLANG_NVFP4_CKPT_FP8_GEMM_IN_ATTN = EnvBool(False)
     SGLANG_PER_TOKEN_GROUP_QUANT_8BIT_V2 = EnvBool(False)
     SGLANG_NVFP4_CKPT_FP8_NEXTN_MOE = EnvBool(False)
-    SGLANG_QUANT_ALLOW_DOWNCASTING = EnvBool(False)
 
     # Flashinfer
     SGLANG_IS_FLASHINFER_AVAILABLE = EnvBool(True)
@@ -364,6 +360,7 @@ class Envs:
     SGLANG_DG_CACHE_DIR = EnvStr(os.path.expanduser("~/.cache/deep_gemm"))
     SGLANG_DG_USE_NVRTC = EnvBool(False)
     SGLANG_USE_DEEPGEMM_BMM = EnvBool(False)
+    SGLANG_OPT_DEEPGEMM_SCALE_CONVERT_AT_INIT = EnvBool(True)
 
     # DeepSeek MHA Optimization
     SGLANG_CHUNKED_PREFIX_CACHE_THRESHOLD = EnvInt(8192)
@@ -373,6 +370,8 @@ class Envs:
     SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK = EnvInt(128)
     SGLANG_DEEPEP_LL_COMBINE_SEND_NUM_SMS = EnvInt(32)
     SGLANG_BLACKWELL_OVERLAP_SHARED_EXPERTS_OUTSIDE_SBO = EnvBool(False)
+    SGLANG_HACK_OVERRIDE_TOPK_IDS_RANDOM = EnvBool(False)
+    SGLANG_HACK_FORCE_TID2EID_ZERO = EnvBool(False)
 
     # NSA Backend
     SGLANG_NSA_FUSE_TOPK = EnvBool(True)
@@ -419,13 +418,11 @@ class Envs:
 
     # Overlap Spec V2
     SGLANG_ENABLE_SPEC_V2 = EnvBool(False)
-    SGLANG_ENABLE_OVERLAP_PLAN_STREAM = EnvBool(False)
     SGLANG_ENABLE_DFLASH_SPEC_V2 = EnvBool(False)
+    SGLANG_ENABLE_OVERLAP_PLAN_STREAM = EnvBool(False)
 
     # Spec Config
     SGLANG_SPEC_ENABLE_STRICT_FILTER_CHECK = EnvBool(True)
-    SGLANG_SPEC_NAN_DETECTION = EnvBool(False)
-    SGLANG_SPEC_OOB_DETECTION = EnvBool(False)
 
     # VLM
     SGLANG_VLM_CACHE_SIZE_MB = EnvInt(100)
@@ -468,16 +465,8 @@ class Envs:
     # Warmup
     SGLANG_WARMUP_TIMEOUT = EnvFloat(-1) # in seconds. If a warmup forward batch takes longer than this, the server will crash to prevent hanging. Recommend to increase warmup timeout to 1800 to accommodate some kernel JIT precache e.g. deep gemm
 
-    # HTTP Server
-    SGLANG_TIMEOUT_KEEP_ALIVE = EnvInt(5)
-
     # Health Check
     SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION = EnvBool(True)
-
-    # Encoder gRPC
-    SGLANG_ENCODER_GRPC_TIMEOUT_SECS = EnvInt(60)
-    # Encoder receiver selection: http|grpc (used by EPD paths).
-    SGLANG_ENCODER_MM_RECEIVER_MODE = EnvStr("http")
 
     # External models
     SGLANG_EXTERNAL_MODEL_PACKAGE = EnvStr("")
@@ -497,6 +486,73 @@ class Envs:
     # TokenizerManager
     SGLANG_REQUEST_STATE_WAIT_TIMEOUT = EnvInt(4)
 
+    SGLANG_ENABLE_THINKING = EnvBool(False)
+    # Default reasoning_effort for dsv4 chat encoder when request doesn't set it.
+    # Accepts "", "max", "high" (empty string means unset). Other values filtered to None.
+    SGLANG_REASONING_EFFORT = EnvStr("")
+
+    SGLANG_DSV4_MODE = EnvStr("")
+    SGLANG_DSV4_2604_SUBMODE = EnvStr("")
+    SGLANG_DSV4_FP4_EXPERTS = EnvBool(False)  # Set False when using FP4-to-FP8 converted checkpoint with 2604 config
+    SGLANG_OPT_HISPARSE_C4_SHRINK = EnvInt(1)
+    SGLANG_OPT_DEEPGEMM_HC_PRENORM = EnvBool(False)
+    SGLANG_OPT_USE_TILELANG_MHC_PRE = EnvBool(False)
+    SGLANG_OPT_USE_TILELANG_MHC_POST = EnvBool(False)
+    SGLANG_FLASHMLA_BACKEND_OVERRIDE = EnvStr("kernel")
+    SGLANG_HACK_SKIP_FP4_FP8_GEMM = EnvBool(False)
+    SGLANG_OPT_FP8_WO_A_GEMM = EnvBool(False)
+
+
+    SGLANG_OPT_USE_JIT_KERNEL_FUSED_TOPK = EnvBool(False)
+    SGLANG_OPT_USE_TILELANG_SWA_PREPARE = EnvBool(False)
+    SGLANG_OPT_USE_MULTI_STREAM_OVERLAP = EnvBool(False)
+
+    SGLANG_FIX_MTP_HC_HIDDEN = EnvBool(True)
+    SGLANG_FIX_ATTN_BACKEND_IDLE = EnvBool(True)
+    SGLANG_FIX_PD_IDLE = EnvBool(True)
+    SGLANG_FIX_SWA_CHUNKED_REQ_DOUBLE_FREE = EnvBool(True)
+    SGLANG_OPT_V4_DRAFT_EXTEND_CUDA_GRAPH = EnvBool(False)  # usually not useful
+    SGLANG_OPT_USE_FUSED_STORE_CACHE = EnvBool(False)
+    SGLANG_OPT_USE_OVERLAP_STORE_CACHE = EnvBool(False)
+    SGLANG_OPT_BF16_FP32_GEMM_ALGO = EnvStr("cublas")
+    SGLANG_OPT_USE_FUSED_HASH_TOPK = EnvBool(False)
+    SGLANG_OPT_USE_JIT_EP_ACTIVATION = EnvBool(False)
+    SGLANG_OPT_ALLOW_SHARED_EXPERT_DUAL_STREAM = EnvBool(False)  # verified in journal 2026-04-21-017
+    SGLANG_OPT_CACHE_SWA_TRANSLATION = EnvBool(False)
+    SGLANG_OPT_SWA_RADIX_CACHE_COMPACT = EnvBool(False)
+    SGLANG_OPT_MXFP4_FUSE_RSF_SHARED_ADD = EnvBool(False)
+    SGLANG_OPT_MXFP4_STATIC_SCALE_ONES = EnvBool(False)
+    SGLANG_OPT_MXFP4_SKIP_DISPATCHER_MAPPING = EnvBool(False)
+    SGLANG_OPT_USE_JIT_INDEXER_METADATA = EnvBool(False)
+    SGLANG_OPT_SWIGLU_CLAMP_FUSION = EnvBool(False)
+    SGLANG_OPT_DG_PAGED_MQA_LOGITS_CHUNK_SIZE = EnvInt(-1)
+    SGLANG_DSV4_FIX_ATTN_PADDING = EnvBool(False)  # verified in journal 2026-04-21-017
+    SGLANG_DSV4_FIX_TP_ATTN_A2A_SCATTER = EnvBool(False)
+    SGLANG_DEBUG_SANITY_CHECK_CONFIG = EnvBool(False)
+    SGLANG_DEBUG_HACK_CP_ASSERT_PURE_EXTEND = EnvBool(False)
+    SGLANG_DEBUG_HACK_CP_CHECK_RANK_CONSISTENCY = EnvBool(False)
+    SGLANG_OPT_USE_TOPK_V2 = EnvBool(False)
+    SGLANG_OPT_FIX_APE_2604 = EnvBool(False)
+    SGLANG_OPT_CP_REARRANGE_TRITON = EnvBool(False)
+    SGLANG_OPT_USE_DEEPGEMM_MEGA_MOE = EnvBool(False)
+    SGLANG_OPT_DEEPGEMM_MEGA_MOE_NUM_MAX_TOKENS_PER_RANK = EnvInt(1024)
+    SGLANG_OPT_MEGA_MOE_FUSED_PRE_DISPATCH = EnvBool(False)
+    SGLANG_OPT_FUSE_WQA_WKV = EnvBool(False)
+    SGLANG_OPT_USE_JIT_NORM = EnvBool(False)
+    SGLANG_OPT_FIX_HASH_MEGA_MOE = EnvBool(False)
+    SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2 = EnvBool(False)
+    SGLANG_OPT_FIX_MEGA_MOE_MEMORY = EnvBool(False)
+
+    # Dangerous untested flagas
+    SGLANG_OPT_USE_FAST_MASK_EP = EnvBool(False)
+    SGLANG_OPT_USE_FLASHINFER_NORM = EnvBool(False)
+
+    SGLANG_PREP_IN_CUDA_GRAPH = EnvBool(True)
+
+    SGLANG_OPT_USE_TILELANG_INDEXER = EnvBool(False)
+    SGLANG_TOPK_TRANSFORM_512_TORCH = EnvBool(False)
+    SGLANG_FP8_PAGED_MQA_LOGITS_TORCH = EnvBool(False)
+
     # Symmetric Memory
     SGLANG_SYMM_MEM_PREALLOC_GB_SIZE = EnvInt(-1)
 
@@ -507,10 +563,6 @@ class Envs:
     # EPD
     SGLANG_ENCODER_RECV_TIMEOUT = EnvFloat(180.0)
     SGLANG_ENCODER_SEND_TIMEOUT = EnvFloat(180.0)
-    SGLANG_ENCODER_DISPATCH_MIN_ITEMS = EnvInt(2)
-
-    # Elastic EP Backup Port
-    SGLANG_BACKUP_PORT_BASE = EnvInt(10000)
 
 
 envs = Envs()
@@ -551,8 +603,7 @@ def _convert_SGL_to_SGLANG():
         "SGLANG_MOE_NVFP4_DISPATCH", "SGLANG_CUTEDSL_MOE_NVFP4_DISPATCH"
     )
     _print_deprecated_env(
-        "SGLANG_ENABLE_TP_MEMORY_INBALANCE_CHECK",
-        "SGL_DISABLE_TP_MEMORY_INBALANCE_CHECK",
+        "SGLANG_PREP_IN_CUDA_GRAPH", "SGLANG_ADVANCED_CUDA_GRAPH_CAPTURE"
     )
     _deprecated_ms_to_s = {
         "SGLANG_QUEUED_TIMEOUT_MS": "SGLANG_REQ_WAITING_TIMEOUT",
