@@ -5,13 +5,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from sglang.srt.configs.model_config import (
-    get_nsa_index_head_dim,
-    is_deepseek_compressed,
-    is_deepseek_nsa,
-)
+from sglang.srt.configs.model_config import get_nsa_index_head_dim, is_deepseek_nsa
 from sglang.srt.distributed.parallel_state import get_world_group
-from sglang.srt.environ import envs
 from sglang.srt.layers.dp_attention import get_attention_tp_size
 from sglang.srt.mem_cache.allocator import (
     PagedTokenToKVPoolAllocator,
@@ -29,6 +24,11 @@ from sglang.srt.mem_cache.memory_pool import (
     ReqToTokenPool,
 )
 from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool, SWATokenToKVPoolAllocator
+from sglang.srt.speculative.dflash_utils import (
+    resolve_dflash_auto_memory_plan,
+    resolve_dflash_max_mamba_cache_size,
+    scale_kv_cell_size_per_token_for_dflash,
+)
 from sglang.srt.utils.common import (
     get_available_gpu_memory,
     is_float4_e2m1fn_x2,
@@ -51,36 +51,9 @@ _is_npu = is_npu()
 class ModelRunnerKVCacheMixin:
     def get_cell_size_per_token(self: ModelRunner, num_layers: int) -> int:
         kv_size = torch._utils._element_size(self.kv_cache_dtype)
-        if is_deepseek_compressed(self.model_config.hf_config):
-            from sglang.srt.mem_cache.deepseekv4_memory_pool import (
-                DeepSeekV4IndexerPool,
-            )
-
-            assert kv_size == 1, kv_size  # uint8
-
+        if self.use_mla_backend:
             cell_size = (
-                (
-                    self.model_config.qk_nope_head_dim
-                    + self.model_config.qk_rope_head_dim * 2
-                )
-                * num_layers
-                * kv_size
-            )
-            index_head_dim = get_nsa_index_head_dim(self.model_config.hf_config)
-            indexer_size_per_token = (
-                index_head_dim
-                + index_head_dim // DeepSeekV4IndexerPool.quant_block_size * 4
-            )
-            element_size = torch._utils._element_size(
-                DeepSeekV4IndexerPool.index_k_with_scale_buffer_dtype
-            )
-            cell_size += indexer_size_per_token * num_layers * element_size
-        elif self.use_mla_backend:
-            cell_size = (
-                (
-                    self.model_config.qk_nope_head_dim
-                    + self.model_config.qk_rope_head_dim
-                )
+                (self.model_config.kv_lora_rank + self.model_config.qk_rope_head_dim)
                 * num_layers
                 * kv_size
             )
@@ -145,8 +118,8 @@ class ModelRunnerKVCacheMixin:
                 )
         return cell_size
 
-    def profile_max_num_token(self: ModelRunner):
-        available_gpu_memory = get_available_gpu_memory(
+    def profile_max_num_token(self: ModelRunner, pre_model_load_memory: int):
+        post_model_load_memory = get_available_gpu_memory(
             self.device,
             self.gpu_id,
             distributed=get_world_group().world_size > 1,
@@ -171,10 +144,56 @@ class ModelRunnerKVCacheMixin:
             num_layers = self.num_effective_layers
 
         cell_size = self.get_cell_size_per_token(num_layers)
+        if self.spec_algorithm.is_dflash() and not self.is_draft_worker:
+            draft_num_layers = getattr(self, "dflash_draft_num_layers", None)
+            if (
+                draft_num_layers is not None
+                and int(draft_num_layers) > 0
+                and int(num_layers) > 0
+            ):
+                cell_size = scale_kv_cell_size_per_token_for_dflash(
+                    target_cell_size_per_token=cell_size,
+                    target_num_layers=int(num_layers),
+                    draft_num_layers=int(draft_num_layers),
+                )
 
-        rest_memory = available_gpu_memory - self.total_gpu_memory * (
+        rest_memory = post_model_load_memory - pre_model_load_memory * (
             1 - self.mem_fraction_static
         )
+        if (
+            getattr(self.server_args, "_auto_mem_fraction_static", False)
+            and self.spec_algorithm.is_dflash()
+            and (config := self.mambaish_config) is not None
+            and self.server_args.max_running_requests is not None
+        ):
+            max_running_requests = self.server_args.max_running_requests // self.dp_size
+            if max_running_requests > 0:
+                memory_plan = resolve_dflash_auto_memory_plan(
+                    rest_memory_gb=rest_memory,
+                    post_model_load_memory_gb=post_model_load_memory,
+                    cell_size=cell_size,
+                    max_running_requests=max_running_requests,
+                    mamba_cache_per_req=config.mamba2_cache_params.mamba_cache_per_req,
+                    speculative_num_draft_tokens=int(
+                        self.server_args.speculative_num_draft_tokens or 0
+                    ),
+                    chunked_prefill_size=self.server_args.chunked_prefill_size,
+                    max_prefill_tokens=int(self.server_args.max_prefill_tokens),
+                    page_size=int(self.server_args.page_size),
+                    mamba_ratio=self._calculate_mamba_ratio(),
+                    explicit_max_mamba_cache_size=self.server_args.max_mamba_cache_size,
+                )
+                if memory_plan.required_rest_memory_gb > float(rest_memory):
+                    logger.info(
+                        "Raise effective DFLASH rest-memory budget from %.2f GB to %.2f GB "
+                        "(max_running_requests=%d, max_mamba_cache_size=%d, min_required_tokens=%d).",
+                        rest_memory,
+                        memory_plan.required_rest_memory_gb,
+                        max_running_requests,
+                        memory_plan.max_mamba_cache_size,
+                        memory_plan.min_required_tokens,
+                    )
+                    rest_memory = memory_plan.required_rest_memory_gb
         if self.mambaish_config is not None:
             rest_memory = self.handle_max_mamba_cache(rest_memory)
 
@@ -206,6 +225,17 @@ class ModelRunnerKVCacheMixin:
             # Use explicitly set max_mamba_cache_size
             server_args.max_mamba_cache_size = server_args.max_mamba_cache_size // (
                 server_args.dp_size if server_args.enable_dp_attention else 1
+            )
+        elif (
+            self.spec_algorithm.is_dflash()
+            and server_args.max_running_requests is not None
+        ):
+            # DFLASH hybrid runs should reserve resident mamba cache directly
+            # from the requested concurrency so the later request clamp becomes
+            # a safety backstop instead of the normal path.
+            server_args.max_mamba_cache_size = resolve_dflash_max_mamba_cache_size(
+                max_running_requests=server_args.max_running_requests // self.dp_size,
+                mamba_ratio=self._calculate_mamba_ratio(),
             )
         elif (
             server_args.disable_radix_cache
@@ -283,21 +313,22 @@ class ModelRunnerKVCacheMixin:
     def set_num_tokens_hybrid_swa(self: ModelRunner):
         page_size = self.server_args.page_size
 
+        assert self.sliding_window_size is not None and self.sliding_window_size > 0
         full_layers_num = len(self.model_config.full_attention_layer_ids)
         swa_layers_num = len(self.model_config.swa_attention_layer_ids)
+
         assert swa_layers_num > 0, "Hybrid SWA model must have at least one SWA layer"
 
-        def align_to_page(x: int) -> int:
+        def align_page_size(x: int) -> int:
             return (x // page_size) * page_size
 
         if full_layers_num == 0:
             # all layers are SWA
-            self.swa_max_total_num_tokens = align_to_page(self.max_total_num_tokens)
+            self.swa_max_total_num_tokens = align_page_size(self.max_total_num_tokens)
             self.full_max_total_num_tokens = 0
             self.max_total_num_tokens = self.swa_max_total_num_tokens
             logger.info(
-                f"Use sliding window memory pool (all SWA). "
-                f"swa_layer_tokens={self.swa_max_total_num_tokens}"
+                f"Use sliding window memory pool (all SWA). swa_layer_tokens={self.swa_max_total_num_tokens}"
             )
             return
 
@@ -358,185 +389,30 @@ class ModelRunnerKVCacheMixin:
             self.full_max_total_num_tokens * swa_full_tokens_ratio
         )
 
-        self.full_max_total_num_tokens = align_to_page(self.full_max_total_num_tokens)
-        self.swa_max_total_num_tokens = align_to_page(self.swa_max_total_num_tokens)
+        self.full_max_total_num_tokens = align_page_size(self.full_max_total_num_tokens)
+        self.swa_max_total_num_tokens = align_page_size(self.swa_max_total_num_tokens)
 
         self.max_total_num_tokens = self.full_max_total_num_tokens
 
         logger.info(
-            f"Use sliding window memory pool. "
-            f"full_layer_tokens={self.full_max_total_num_tokens}, "
-            f"swa_layer_tokens={self.swa_max_total_num_tokens}"
+            f"Use sliding window memory pool. full_layer_tokens={self.full_max_total_num_tokens}, swa_layer_tokens={self.swa_max_total_num_tokens}"
         )
 
-    def set_num_tokens_hybrid_swa_compress(self: ModelRunner):
-        from sglang.srt.model_executor.memory_profiler import DSv4MemoryCalculator
+    def _calculate_mamba_ratio(self: ModelRunner) -> int:
+        if self.server_args.disable_radix_cache:
+            return 1
 
-        self.state_dtype = torch.float32
-        logger.info(f"DSv4 compressed attention: kv_cache_dtype={self.kv_cache_dtype}")
-        logger.info(f"DSv4 compressed attention: state_dtype={self.state_dtype}")
-
-        page_size = self.server_args.page_size
-        assert (
-            page_size % 128 == 0
-        ), "page_size must be multiple of 128 for compressed attention"
-
-        if not self.spec_algorithm.is_none() and self.is_draft_worker:
-            config = getattr(self.server_args, "_draft_pool_config", None)
-            assert (
-                config is not None
-            ), "Draft worker requires target's pool config but _draft_pool_config is not set."
-            self.full_max_total_num_tokens = config["full_max_total_num_tokens"]
-            self.swa_max_total_num_tokens = config["swa_max_total_num_tokens"]
-            self.c4_max_total_num_tokens = 0
-            self.c128_max_total_num_tokens = 0
-            self.c4_state_pool_size = 0
-            self.c128_state_pool_size = 0
-
-            logger.info(
-                f"DSv4 pool sizes (DRAFT): using TARGET's pool sizes - "
-                f"full={self.full_max_total_num_tokens}, "
-                f"swa={self.swa_max_total_num_tokens}"
-            )
-            return
-
-        c4_shrink = (
-            envs.SGLANG_OPT_HISPARSE_C4_SHRINK.get() if self.enable_hisparse else 1
-        )
-        if c4_shrink > 1:
-            logger.info(
-                f"HiSparse c4 pool shrink factor = {c4_shrink} "
-                f"(set via SGLANG_OPT_HISPARSE_C4_SHRINK)"
-            )
-        calculator = DSv4MemoryCalculator(
-            model_config=self.model_config,
-            page_size=page_size,
-            swa_ratio=self.server_args.swa_full_tokens_ratio,
-            is_speculative=self.server_args.speculative_algorithm is not None,
-            c4_shrink_factor=c4_shrink,
-        )
-
-        pool_sizes = calculator.get_pool_sizes_by_profiling(self)
-        if (
-            self.server_args.max_total_tokens is not None
-            and pool_sizes.full_max_total_num_tokens > self.max_total_num_tokens
-        ):
-            pool_sizes = calculator.get_pool_sizes_by_configuration(
-                max_total_tokens=self.max_total_num_tokens
-            )
-
-        self.full_max_total_num_tokens = pool_sizes.full_max_total_num_tokens
-        self.swa_max_total_num_tokens = pool_sizes.swa_max_total_num_tokens
-        self.c4_max_total_num_tokens = pool_sizes.c4_max_total_num_tokens
-        self.c128_max_total_num_tokens = pool_sizes.c128_max_total_num_tokens
-        self.c4_state_pool_size = pool_sizes.c4_state_pool_size
-        self.c128_state_pool_size = pool_sizes.c128_state_pool_size
-        self.max_total_num_tokens = self.full_max_total_num_tokens
-
-        if not self.spec_algorithm.is_none() and not self.is_draft_worker:
-            self.server_args._draft_pool_config = {
-                "full_max_total_num_tokens": self.full_max_total_num_tokens,
-                "swa_max_total_num_tokens": self.swa_max_total_num_tokens,
-            }
-
-        logger.info(
-            f"DSv4 pool sizes: "
-            f"full={self.full_max_total_num_tokens}, "
-            f"swa={self.swa_max_total_num_tokens}, "
-            f"c4={self.c4_max_total_num_tokens}, "
-            f"c128={self.c128_max_total_num_tokens}, "
-            f"c4_state={self.c4_state_pool_size}, "
-            f"c128_state={self.c128_state_pool_size}"
-        )
-
-    def init_memory_pool(self: ModelRunner):
-        max_num_reqs = self.server_args.max_running_requests
-        max_total_tokens_configured = self.server_args.max_total_tokens
-        self.max_total_num_tokens = self.profile_max_num_token()
-
-        if max_num_reqs is None:
-            max_num_reqs = min(
-                max(
-                    int(
-                        self.max_total_num_tokens / self.model_config.context_len * 512
-                    ),
-                    2048,
-                ),
-                4096,
-            )
-
-        if self.mambaish_config is not None:
-            additional_ratio = 0
-            if self.server_args.enable_mamba_extra_buffer():
-                if not self.spec_algorithm.is_none():
-                    additional_ratio = MAMBA_CACHE_V2_ADDITIONAL_RATIO_NO_OVERLAP
-                else:
-                    additional_ratio = MAMBA_CACHE_V2_ADDITIONAL_RATIO_OVERLAP
-            if self.server_args.disable_radix_cache:
-                ratio = 1
+        additional_ratio = 0
+        if self.server_args.enable_mamba_extra_buffer():
+            # ping-pong buffer size is 2 when overlap schedule is on, 1 otherwise.
+            if not self.server_args.disable_overlap_schedule:
+                additional_ratio = MAMBA_CACHE_V2_ADDITIONAL_RATIO_OVERLAP
             else:
-                ratio = MAMBA_CACHE_SIZE_MAX_RUNNING_REQUESTS_RATIO + additional_ratio
-            max_num_reqs = min(
-                max_num_reqs, self.server_args.max_mamba_cache_size // ratio
-            )
-            # for dp attention, we need control the max_num_reqs for speculative decoding mamba space
-            if (
-                not self.spec_algorithm.is_none()
-                and self.server_args.enable_dp_attention
-            ):
-                max_num_reqs = min(
-                    max_num_reqs, self.server_args.max_running_requests // self.dp_size
-                )
+                additional_ratio = MAMBA_CACHE_V2_ADDITIONAL_RATIO_NO_OVERLAP
 
-        if max_total_tokens_configured is not None:
-            if max_total_tokens_configured > self.max_total_num_tokens:
-                logging.warning(
-                    f"max_total_tokens={max_total_tokens_configured} is larger than the profiled value "
-                    f"{self.max_total_num_tokens}. "
-                    f"Use the profiled value instead."
-                )
-            self.max_total_num_tokens = min(
-                self.max_total_num_tokens, max_total_tokens_configured
-            )
+        return MAMBA_CACHE_SIZE_MAX_RUNNING_REQUESTS_RATIO + additional_ratio
 
-        self.max_total_num_tokens = (
-            self.max_total_num_tokens
-            // self.server_args.page_size
-            * self.server_args.page_size
-        )
-        # different pp rank may have different num of layers, so we need to reduce the max_total_num_tokens
-        if self.pp_size > 1:
-            tensor = torch.tensor(self.max_total_num_tokens, dtype=torch.int64)
-            torch.distributed.all_reduce(
-                tensor,
-                op=torch.distributed.ReduceOp.MIN,
-                group=get_world_group().cpu_group,
-            )
-            self.max_total_num_tokens = tensor.item()
-
-        if not self.spec_algorithm.is_none() and self.is_draft_worker:
-            self.max_total_num_tokens = self.server_args.draft_runner_cache_size
-            max_num_reqs = self.server_args.max_num_reqs
-
-        # create token size for hybrid cache
-        if self.is_hybrid_swa:
-            assert self.sliding_window_size is not None and self.sliding_window_size > 0
-            if self.model_config.is_swa_with_compressed_attention:
-                self.set_num_tokens_hybrid_swa_compress()
-            else:
-                self.set_num_tokens_hybrid_swa()
-
-        if not self.spec_algorithm.is_none() and not self.is_draft_worker:
-            # Draft worker should use SWA adjusted max_total_num_tokens for cache size, otherwise it may cause oob in kv cache store
-            self.server_args.draft_runner_cache_size = self.max_total_num_tokens
-            self.server_args.max_num_reqs = max_num_reqs
-
-        if self.max_total_num_tokens <= 0:
-            raise RuntimeError(
-                f"Not enough memory. Please try to increase --mem-fraction-static. "
-                f"Current value: {self.server_args.mem_fraction_static=}"
-            )
-
+    def _init_pools(self: ModelRunner, max_num_reqs: int):
         # Initialize req_to_token_pool
         if self.req_to_token_pool is None:
             # FIXME(lsyin): this is the temporary fix for the context length issue when using speculative decoding
@@ -564,6 +440,7 @@ class ModelRunnerKVCacheMixin:
                         speculative_num_draft_tokens=self.server_args.speculative_num_draft_tokens,
                         enable_mamba_extra_buffer=self.server_args.enable_mamba_extra_buffer(),
                         pre_alloc_size=pre_alloc_size,
+                        enable_overlap_schedule=not self.server_args.disable_overlap_schedule,
                         mamba_size=self.server_args.max_mamba_cache_size,
                     )
                 else:
@@ -587,6 +464,7 @@ class ModelRunnerKVCacheMixin:
                     cache_params=config.mamba2_cache_params,
                     enable_mamba_extra_buffer=self.server_args.enable_mamba_extra_buffer(),
                     speculative_num_draft_tokens=self.server_args.speculative_num_draft_tokens,
+                    enable_overlap_schedule=not self.server_args.disable_overlap_schedule,
                 )
             else:
                 self.req_to_token_pool = ReqToTokenPool(
@@ -602,57 +480,7 @@ class ModelRunnerKVCacheMixin:
 
         # Initialize token_to_kv_pool
         is_nsa_model = is_deepseek_nsa(self.model_config.hf_config)
-        is_v4_model = is_deepseek_compressed(self.model_config.hf_config)
-        if is_v4_model:
-            # Resolve V4 KV pool factory via plugin registry.
-            # deepseekv4_memory_pool.py self-registers under the
-            # is_deepseek_compressed predicate.
-            from sglang.srt.mem_cache.pool_registry import resolve_kv_pool_factory
-
-            swa_page_size = self.page_size
-            assert swa_page_size == 256, "In paged swa mode, page_size must be 256."
-
-            if self.is_draft_worker:
-                from sglang.srt.models.deepseek_v4_nextn import (
-                    COMPRESS_RATIO_NEXTN_LAYER,
-                )
-
-                compression_ratios = [
-                    COMPRESS_RATIO_NEXTN_LAYER
-                ] * self.num_effective_layers
-            else:
-                compression_ratios = self.model_config.compress_ratios
-
-            resolved = resolve_kv_pool_factory(self.model_config, self.server_args)
-            assert resolved is not None, (
-                "is_deepseek_compressed() returned True but no KV pool plugin "
-                "is registered — ensure models/deepseek_v4.py has been imported."
-            )
-            _, factory = resolved
-            self.token_to_kv_pool = factory(
-                max_num_reqs=self.server_args.max_running_requests,
-                swa_size=self.swa_max_total_num_tokens,
-                c4_size=self.c4_max_total_num_tokens,
-                c128_size=self.c128_max_total_num_tokens,
-                c4_state_pool_size=self.c4_state_pool_size,
-                c128_state_pool_size=self.c128_state_pool_size,
-                page_size=self.page_size,
-                swa_page_size=swa_page_size,
-                dtype=self.kv_cache_dtype,
-                state_dtype=self.state_dtype,
-                qk_nope_head_dim=self.model_config.qk_nope_head_dim,
-                qk_rope_head_dim=self.model_config.qk_rope_head_dim,
-                indexer_head_dim=self.model_config.index_head_dim,
-                layer_num=self.num_effective_layers,
-                device=self.device,
-                enable_memory_saver=self.server_args.enable_memory_saver,
-                compression_ratios=compression_ratios,
-                start_layer=self.start_layer,
-                end_layer=self.end_layer,
-                enable_hisparse=self.enable_hisparse,
-            )
-
-        elif self.server_args.attention_backend == "ascend":
+        if self.server_args.attention_backend == "ascend":
             if self.use_mla_backend:
                 from sglang.srt.hardware_backend.npu.memory_pool_npu import (
                     NPUMLATokenToKVPool,
@@ -898,14 +726,6 @@ class ModelRunnerKVCacheMixin:
                             kvcache=self.token_to_kv_pool,
                             need_sort=need_sort,
                         )
-                if self.enable_hisparse:
-                    from sglang.srt.mem_cache.hisparse_memory_pool import (
-                        HiSparseTokenToKVPoolAllocator,
-                    )
-
-                    self.token_to_kv_pool_allocator = HiSparseTokenToKVPoolAllocator(
-                        self.token_to_kv_pool_allocator
-                    )
 
         else:
             assert self.is_draft_worker
@@ -917,6 +737,73 @@ class ModelRunnerKVCacheMixin:
                 self.token_to_kv_pool.full_to_swa_index_mapping = (
                     self.token_to_kv_pool_allocator.full_to_swa_index_mapping
                 )
+
+    def init_memory_pool(self: ModelRunner, pre_model_load_memory: int):
+        max_total_tokens = self.server_args.max_total_tokens
+        self.max_total_num_tokens = self.profile_max_num_token(pre_model_load_memory)
+
+        # Resolve max_num_reqs (per dp worker)
+        max_num_reqs = self.server_args.max_running_requests
+        if max_num_reqs is not None:
+            max_num_reqs = max_num_reqs // self.dp_size
+        else:
+            estimated = int(
+                self.max_total_num_tokens / self.model_config.context_len * 512
+            )
+            max_num_reqs = max(min(estimated, 4096), 2048)
+
+        if self.mambaish_config is not None:
+            ratio = self._calculate_mamba_ratio()
+
+            # Constrain the max_num_reqs by the mamba cache size
+            max_num_reqs = min(
+                max_num_reqs, self.server_args.max_mamba_cache_size // ratio
+            )
+
+        if max_total_tokens is not None:
+            if max_total_tokens > self.max_total_num_tokens:
+                logging.warning(
+                    f"max_total_tokens={max_total_tokens} is larger than the profiled value "
+                    f"{self.max_total_num_tokens}. "
+                    f"Use the profiled value instead."
+                )
+            self.max_total_num_tokens = min(self.max_total_num_tokens, max_total_tokens)
+
+        self.max_total_num_tokens = (
+            self.max_total_num_tokens
+            // self.server_args.page_size
+            * self.server_args.page_size
+        )
+        # different pp rank may have different num of layers, so we need to reduce the max_total_num_tokens
+        if self.pp_size > 1:
+            tensor = torch.tensor(self.max_total_num_tokens, dtype=torch.int64)
+            torch.distributed.all_reduce(
+                tensor,
+                op=torch.distributed.ReduceOp.MIN,
+                group=get_world_group().cpu_group,
+            )
+            self.max_total_num_tokens = tensor.item()
+
+        if not self.spec_algorithm.is_none() and self.is_draft_worker:
+            self.max_total_num_tokens = self.server_args.draft_runner_cache_size
+            max_num_reqs = self.server_args.max_num_reqs
+
+        # create token size for hybrid cache
+        if self.is_hybrid_swa:
+            self.set_num_tokens_hybrid_swa()
+
+        if not self.spec_algorithm.is_none() and not self.is_draft_worker:
+            # Draft worker should use SWA adjusted max_total_num_tokens for cache size, otherwise it may cause oob in kv cache store
+            self.server_args.draft_runner_cache_size = self.max_total_num_tokens
+            self.server_args.max_num_reqs = max_num_reqs
+
+        if self.max_total_num_tokens <= 0:
+            raise RuntimeError(
+                f"Not enough memory. Please try to increase --mem-fraction-static. "
+                f"Current value: {self.server_args.mem_fraction_static=}"
+            )
+
+        self._init_pools(max_num_reqs)
 
         logger.info(
             f"Memory pool end. "
