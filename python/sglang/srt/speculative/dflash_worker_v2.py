@@ -206,6 +206,21 @@ class DFlashWorkerV2(DFlashWorker):
                 "DFLASH spec-v2 expected DFlashDraftInputV2 state on the running batch."
             )
 
+        if not self._logged_first_decode_state and self.tp_rank == 0:
+            logger.info(
+                "DFLASH first decode state: seq_lens=%s seq_lens_cpu=%s kv_committed_len=%s total_prompt_plus_output=%s verified_id=%s new_seq_lens=%s",
+                model_worker_batch.seq_lens.tolist(),
+                model_worker_batch.seq_lens_cpu.tolist(),
+                [req.kv_committed_len for req in model_worker_batch.reqs],
+                [
+                    len(req.origin_input_ids) + len(req.output_ids)
+                    for req in model_worker_batch.reqs
+                ],
+                draft_input.verified_id.tolist(),
+                draft_input.new_seq_lens.tolist(),
+            )
+            self._logged_first_decode_state = True
+
         if model_worker_batch.forward_mode.is_idle():
             empty_ids = torch.empty((0,), dtype=torch.int64, device=self.device)
             empty_lens = torch.empty((0,), dtype=torch.int32, device=self.device)

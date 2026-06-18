@@ -175,6 +175,7 @@ class DFlashWorker:
             mask_token=self._mask_token,
             mask_token_id=self._mask_token_id_override,
         )
+        self._logged_first_decode_state = False
         if self.tp_rank == 0:
             logger.info(
                 "Initialized DFLASH draft runner. attention_backend=%s, model=%s, block_size=%s, draft_window_size=%s, compact_cache=%s",
@@ -1302,6 +1303,19 @@ class DFlashWorker:
                 "DFLASH decode requires DFlashDraftInput state on the running batch. "
                 "This usually means the request did not complete the prefill stage."
             )
+
+        if not self._logged_first_decode_state and self.tp_rank == 0:
+            logger.info(
+                "DFLASH first decode state: seq_lens=%s seq_lens_cpu=%s kv_committed_len=%s total_prompt_plus_output=%s verified_id=%s ctx_lens=%s draft_seq_lens=%s",
+                batch.seq_lens.tolist(),
+                batch.seq_lens_cpu.tolist(),
+                [req.kv_committed_len for req in batch.reqs],
+                [len(req.origin_input_ids) + len(req.output_ids) for req in batch.reqs],
+                draft_input.verified_id.tolist(),
+                draft_input.ctx_lens.tolist(),
+                draft_input.draft_seq_lens.tolist(),
+            )
+            self._logged_first_decode_state = True
 
         self._prepare_for_speculative_decoding(batch, draft_input)
 
