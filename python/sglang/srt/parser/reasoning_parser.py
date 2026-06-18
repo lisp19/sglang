@@ -405,7 +405,9 @@ class ReasoningParser:
             raise ValueError(f"Unsupported model type: {model_type}")
 
         # Special cases where we override force_reasoning
-        if model_type.lower() in {"qwen3-thinking", "gpt-oss", "minimax"}:
+        if model_type.lower() in {"gpt-oss", "minimax"}:
+            force_reasoning = True
+        elif model_type.lower() == "qwen3-thinking" and force_reasoning is None:
             force_reasoning = True
 
         # Only pass force_reasoning if explicitly set, let detectors use their defaults

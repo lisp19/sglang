@@ -942,10 +942,17 @@ class OpenAIServingChat(OpenAIServingBase):
             reasoning_text = None
             reasoning_parser = self.reasoning_parser
             if reasoning_parser and request.separate_reasoning:
-                is_force_reasoning = (
-                    self.template_manager.force_reasoning
-                    or self._get_reasoning_from_request(request)
-                )
+                requested_reasoning = self._get_reasoning_from_request(request)
+                if (
+                    self.reasoning_parser == "qwen3-thinking"
+                    and request.chat_template_kwargs
+                    and request.chat_template_kwargs.get("enable_thinking") is False
+                ):
+                    is_force_reasoning = False
+                else:
+                    is_force_reasoning = (
+                        self.template_manager.force_reasoning or requested_reasoning
+                    )
                 try:
                     parser = ReasoningParser(
                         model_type=reasoning_parser,
@@ -1191,10 +1198,17 @@ class OpenAIServingChat(OpenAIServingBase):
     ) -> tuple[Optional[str], str]:
         """Process reasoning content in streaming response"""
         if index not in reasoning_parser_dict:
-            is_force_reasoning = (
-                self.template_manager.force_reasoning
-                or self._get_reasoning_from_request(request)
-            )
+            requested_reasoning = self._get_reasoning_from_request(request)
+            if (
+                self.reasoning_parser == "qwen3-thinking"
+                and request.chat_template_kwargs
+                and request.chat_template_kwargs.get("enable_thinking") is False
+            ):
+                is_force_reasoning = False
+            else:
+                is_force_reasoning = (
+                    self.template_manager.force_reasoning or requested_reasoning
+                )
             reasoning_parser_dict[index] = ReasoningParser(
                 self.reasoning_parser,
                 request.stream_reasoning,
@@ -1240,7 +1254,13 @@ class OpenAIServingChat(OpenAIServingBase):
                 not request.chat_template_kwargs
                 or request.chat_template_kwargs.get("thinking") is not False
             )
-        if self.reasoning_parser in ["qwen3", "glm45", "nemotron_3", "interns1"]:
+        if self.reasoning_parser in [
+            "qwen3",
+            "qwen3-thinking",
+            "glm45",
+            "nemotron_3",
+            "interns1",
+        ]:
             # Models that thinking by default, and can be disabled by setting enable_thinking=False
             return (
                 not request.chat_template_kwargs
