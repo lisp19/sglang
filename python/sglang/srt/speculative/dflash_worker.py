@@ -1281,9 +1281,14 @@ class DFlashWorker:
             )
 
         model_worker_batch = batch.get_model_worker_batch()
-        batch_result = self.target_worker.forward_batch_generation(
-            model_worker_batch, **kwargs
-        )
+        saved_graph_runner = self.target_worker.model_runner.graph_runner
+        self.target_worker.model_runner.graph_runner = None
+        try:
+            batch_result = self.target_worker.forward_batch_generation(
+                model_worker_batch, **kwargs
+            )
+        finally:
+            self.target_worker.model_runner.graph_runner = saved_graph_runner
 
         if self.use_compact_draft_cache:
             next_draft_seq_lens = self._compute_compact_draft_seq_lens(batch.seq_lens)
