@@ -1280,6 +1280,8 @@ class DFlashWorker:
                 .to(device=batch.device, non_blocking=True)
             )
 
+        saved_spec_info = batch.spec_info
+        batch.spec_info = None
         model_worker_batch = batch.get_model_worker_batch()
         saved_graph_runner = self.target_worker.model_runner.graph_runner
         self.target_worker.model_runner.graph_runner = None
@@ -1289,6 +1291,7 @@ class DFlashWorker:
             )
         finally:
             self.target_worker.model_runner.graph_runner = saved_graph_runner
+            batch.spec_info = saved_spec_info
 
         if self.use_compact_draft_cache:
             next_draft_seq_lens = self._compute_compact_draft_seq_lens(batch.seq_lens)
