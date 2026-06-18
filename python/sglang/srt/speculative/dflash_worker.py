@@ -9,7 +9,7 @@ from sglang.srt.distributed import get_tp_group
 from sglang.srt.managers.schedule_batch import ModelWorkerBatch, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.tp_worker import TpModelWorker
-from sglang.srt.mem_cache.common import get_last_loc
+from sglang.srt.mem_cache.common import alloc_for_decode, get_last_loc
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
     ForwardBatch,
@@ -1223,6 +1223,86 @@ class DFlashWorker:
             model=self.target_worker.model_runner.model,
         )
 
+    def _run_block1_decode_fallback(
+        self, batch: ScheduleBatch, draft_input: DFlashDraftInput, **kwargs
+    ) -> GenerationBatchResult:
+        """Use standard decode semantics when the DFlash block size is 1."""
+        verified_id = draft_input.verified_id.to(torch.int64)
+        bs = len(batch.reqs)
+
+        if batch.sampling_info.penalizer_orchestrator.is_required:
+            batch.sampling_info.penalizer_orchestrator.cumulate_output_tokens(
+                verified_id
+            )
+
+        batch.input_ids = verified_id
+        batch.output_ids = None
+
+        if batch.model_config.is_encoder_decoder:
+            batch.prepare_encoder_info_decode()
+
+        batch.out_cache_loc = alloc_for_decode(batch, token_per_req=1)
+
+        for req in batch.reqs:
+            req.decode_batch_idx += 1
+            req.kv_committed_len += 1
+            req.kv_allocated_len += 1
+
+        batch.seq_lens.add_(1)
+        batch.seq_lens_cpu.add_(1)
+        batch.orig_seq_lens.add_(1)
+        batch.seq_lens_sum += bs
+
+        if get_global_server_args().enable_mamba_extra_buffer():
+            if len(batch.reqs) == 0:
+                batch.mamba_track_indices = torch.empty(
+                    (0,), dtype=torch.int64, device=batch.device
+                )
+            else:
+                all_buffers = torch.stack(
+                    [req.mamba_ping_pong_track_buffer for req in batch.reqs]
+                )
+                idx = (
+                    torch.tensor(
+                        [req.mamba_next_track_idx for req in batch.reqs],
+                        dtype=torch.int64,
+                        pin_memory=True,
+                    )
+                    .unsqueeze(1)
+                    .to(device=all_buffers.device, non_blocking=True)
+                )
+                batch.mamba_track_indices = (
+                    torch.gather(all_buffers, 1, idx).squeeze(1).to(torch.int64)
+                )
+            batch.mamba_track_mask = (
+                (batch.seq_lens_cpu % get_global_server_args().mamba_track_interval == 0)
+                .pin_memory()
+                .to(device=batch.device, non_blocking=True)
+            )
+
+        model_worker_batch = batch.get_model_worker_batch()
+        batch_result = self.target_worker.forward_batch_generation(
+            model_worker_batch, **kwargs
+        )
+
+        if self.use_compact_draft_cache:
+            next_draft_seq_lens = self._compute_compact_draft_seq_lens(batch.seq_lens)
+        else:
+            next_draft_seq_lens = batch.seq_lens.to(dtype=torch.int32)
+
+        draft_input.verified_id = batch_result.next_token_ids.to(torch.int64)
+        draft_input.ctx_lens = torch.zeros_like(batch.seq_lens, dtype=torch.int32)
+        draft_input.target_hidden = draft_input.target_hidden[:0]
+        draft_input.draft_seq_lens = next_draft_seq_lens
+        batch.spec_info = draft_input
+
+        return GenerationBatchResult(
+            logits_output=batch_result.logits_output,
+            next_token_ids=batch_result.next_token_ids,
+            num_accepted_tokens=0,
+            can_run_cuda_graph=batch_result.can_run_cuda_graph,
+        )
+
     def forward_batch_generation(
         self,
         batch: Union[ScheduleBatch, ModelWorkerBatch],
@@ -1316,6 +1396,9 @@ class DFlashWorker:
                 draft_input.draft_seq_lens.tolist(),
             )
             self._logged_first_decode_state = True
+
+        if self.block_size == 1:
+            return self._run_block1_decode_fallback(batch, draft_input, **kwargs)
 
         self._prepare_for_speculative_decoding(batch, draft_input)
 
