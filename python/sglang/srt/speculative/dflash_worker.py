@@ -1293,6 +1293,15 @@ class DFlashWorker:
             self.target_worker.model_runner.graph_runner = saved_graph_runner
             batch.spec_info = saved_spec_info
 
+        next_token_ids_cpu = batch_result.next_token_ids.detach().cpu().tolist()
+        for req, next_token_id in zip(batch.reqs, next_token_ids_cpu, strict=True):
+            token_id = int(next_token_id)
+            req.output_ids.append(token_id)
+            if req.grammar is not None and not req.finished():
+                req.grammar.accept_token(token_id)
+                req.grammar.finished = req.finished()
+            req.spec_verify_ct += 1
+
         if self.use_compact_draft_cache:
             next_draft_seq_lens = self._compute_compact_draft_seq_lens(batch.seq_lens)
         else:
